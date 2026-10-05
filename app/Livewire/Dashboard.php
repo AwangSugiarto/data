@@ -821,6 +821,10 @@ class Dashboard extends Component
         $tahunLabel = $tahunList->firstWhere('id', $this->tahunId)?->tahun ?? 'Semua';
 
         return view('livewire.dashboard', [
+            'tahunId' => $this->tahunId,
+            'fakultasId' => $this->fakultasId,
+            'prodiId' => $this->prodiId,
+            'jalurId' => $this->jalurId,
             'tahunList' => $tahunList,
             'fakultasList' => $fakultasList,
             'jalurList' => $jalurList,
