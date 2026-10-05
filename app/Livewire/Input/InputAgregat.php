@@ -240,11 +240,17 @@ class InputAgregat extends Component
                 FactKelulusan::updateOrCreate($conditions, ['jumlah_lulus' => $entry['lulus'] ?: 0]);
                 FactRegistrasi::updateOrCreate($conditions, ['jumlah_registrasi' => $entry['registrasi'] ?: 0]);
                 
+                $totalPil = 0;
                 for ($i = 1; $i <= 4; $i++) {
                     $pilCondition = $conditions;
                     $pilCondition['nomor_pilihan'] = $i;
-                    FactPendaftaran::updateOrCreate($pilCondition, ['jumlah_daftar' => $entry['pil'.$i] ?: 0]);
+                    $val = (int) ($entry['pil'.$i] ?: 0);
+                    $totalPil += $val;
+                    FactPendaftaran::updateOrCreate($pilCondition, ['jumlah_daftar' => $val]);
                 }
+
+                \App\Models\PmbDayaTampung::updateOrCreate($conditions, ['daya_tampung' => (int) ($entry['kuota'] ?: 0)]);
+                \App\Models\PmbPeminatAgregat::updateOrCreate($conditions, ['jumlah_peminat' => $totalPil]);
             }
 
             DB::commit();
@@ -290,6 +296,8 @@ class InputAgregat extends Component
         FactPendaftaran::where($conditions)->delete();
         FactKelulusan::where($conditions)->delete();
         FactRegistrasi::where($conditions)->delete();
+        \App\Models\PmbDayaTampung::where($conditions)->delete();
+        \App\Models\PmbPeminatAgregat::where($conditions)->delete();
         
         session()->flash('success', 'Data agregat berhasil dihapus.');
         $this->loadExistingData(); 
@@ -311,6 +319,8 @@ class InputAgregat extends Component
                 FactPendaftaran::where($conditions)->delete();
                 FactKelulusan::where($conditions)->delete();
                 FactRegistrasi::where($conditions)->delete();
+                \App\Models\PmbDayaTampung::where($conditions)->delete();
+                \App\Models\PmbPeminatAgregat::where($conditions)->delete();
             }
         }
 

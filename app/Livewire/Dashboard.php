@@ -102,7 +102,7 @@ class Dashboard extends Component
 
         $kuota = max((int)$kuotaPmb, (int)$kuotaFact);
 
-        // Pendaftar: agregat (PmbPeminatAgregat / FactPendaftaran) atau fallback ke CalonMahasiswa
+        // Pendaftar: Murni diambil dari entri agregat (PmbPeminatAgregat / FactPendaftaran)
         $pendaftarAgregat = PmbPeminatAgregat::query()
             ->when($tId,   fn($q) => $q->where('tahun_akademik_id', $tId))
             ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
@@ -117,36 +117,50 @@ class Dashboard extends Component
             ->when($this->jalurId,   fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
             ->sum('jumlah_daftar');
 
-        $pendaftarCama = CalonMahasiswa::query()
+        $pendaftar = max((int)$pendaftarAgregat, (int)$pendaftarFact);
+
+        $lulusFact = FactKelulusan::query()
             ->when($tId,   fn($q) => $q->where('tahun_akademik_id', $tId))
             ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
             ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
-            ->when($this->jalurId,   fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
+            ->when($this->jalurId, fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
+            ->sum('jumlah_lulus');
+
+        $lulusCama = CalonMahasiswa::query()
+            ->where(function($q) {
+                $q->where('is_lulus', true)
+                  ->orWhereHas('mahasiswa');
+            })
+            ->when($tId,   fn($q) => $q->where('tahun_akademik_id', $tId))
+            ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
+            ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
+            ->when($this->jalurId, fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
             ->count();
 
-        $pendaftar = max((int)$pendaftarAgregat, (int)$pendaftarFact, (int)$pendaftarCama);
+        $lulus = max((int)$lulusFact, (int)$lulusCama);
+
+        $regFact = FactRegistrasi::query()
+            ->when($tId,   fn($q) => $q->where('tahun_akademik_id', $tId))
+            ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
+            ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
+            ->when($this->jalurId, fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
+            ->sum('jumlah_registrasi');
+
+        $regCama = CalonMahasiswa::query()
+            ->whereHas('mahasiswa')
+            ->when($tId,   fn($q) => $q->where('tahun_akademik_id', $tId))
+            ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
+            ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
+            ->when($this->jalurId, fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
+            ->count();
+
+        $registrasi = max((int)$regFact, (int)$regCama);
 
         return [
-            'kuota'     => $kuota,
-            'pendaftar' => $pendaftar,
-            'lulus'     => CalonMahasiswa::query()
-                ->where(function($q) {
-                    $q->where('is_lulus', true)
-                      ->orWhereHas('mahasiswa');
-                })
-                ->when($tId,   fn($q) => $q->where('tahun_akademik_id', $tId))
-                ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
-                ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
-                ->when($this->jalurId, fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
-                ->count(),
-
-            'registrasi' => CalonMahasiswa::query()
-                ->whereHas('mahasiswa')
-                ->when($tId,   fn($q) => $q->where('tahun_akademik_id', $tId))
-                ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
-                ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
-                ->when($this->jalurId, fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
-                ->count(),
+            'kuota'      => $kuota,
+            'pendaftar'  => $pendaftar,
+            'lulus'      => $lulus,
+            'registrasi' => $registrasi,
 
             'beasiswa' => CalonMahasiswa::query()
                 ->whereHas('mahasiswa')
@@ -207,15 +221,15 @@ class Dashboard extends Component
                 ->when($this->jalurId,    fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
                 ->sum('jumlah_daftar');
 
-            $dCama = CalonMahasiswa::where('tahun_akademik_id', $t->id)
+            $daftar[] = max((int)$dAgregat, (int)$dFact);
+
+            $lFact = FactKelulusan::where('tahun_akademik_id', $t->id)
                 ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
                 ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
                 ->when($this->jalurId,    fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
-                ->count();
+                ->sum('jumlah_lulus');
 
-            $daftar[] = max((int)$dAgregat, (int)$dFact, (int)$dCama);
-
-            $lulus[] = CalonMahasiswa::where('tahun_akademik_id', $t->id)
+            $lCama = CalonMahasiswa::where('tahun_akademik_id', $t->id)
                 ->where(function($q) {
                     $q->where('is_lulus', true)
                       ->orWhereHas('mahasiswa');
@@ -225,12 +239,22 @@ class Dashboard extends Component
                 ->when($this->jalurId,    fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
                 ->count();
 
-            $registrasi[] = CalonMahasiswa::where('tahun_akademik_id', $t->id)
+            $lulus[] = max((int)$lFact, (int)$lCama);
+
+            $rFact = FactRegistrasi::where('tahun_akademik_id', $t->id)
+                ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
+                ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
+                ->when($this->jalurId,    fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
+                ->sum('jumlah_registrasi');
+
+            $rCama = CalonMahasiswa::where('tahun_akademik_id', $t->id)
                 ->whereHas('mahasiswa')
                 ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
                 ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
                 ->when($this->jalurId,    fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
                 ->count();
+
+            $registrasi[] = max((int)$rFact, (int)$rCama);
         }
 
         return compact('labels', 'daftar', 'lulus', 'registrasi');
@@ -256,13 +280,7 @@ class Dashboard extends Component
                 ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
                 ->sum('jumlah_peminat');
 
-            $totalCama = CalonMahasiswa::where('jalur_seleksi_id', $j->id)
-                ->when($this->tahunId,    fn($q) => $q->where('tahun_akademik_id', $this->tahunId))
-                ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
-                ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
-                ->count();
-
-            $total = max((int)$totalAgregat, (int)$totalFact, (int)$totalCama);
+            $total = max((int)$totalAgregat, (int)$totalFact);
 
             if ($total > 0) {
                 $labels[] = $j->nama_jalur;
@@ -276,33 +294,35 @@ class Dashboard extends Component
     // ─── Chart 3: Top 10 Prodi per Pendaftar ─────────────────────────────────
     private function chartTopProdi(): array
     {
-        $hasAgregat = FactPendaftaran::when($this->tahunId, fn($q) => $q->where('tahun_akademik_id', $this->tahunId))->exists()
-                   || PmbPeminatAgregat::when($this->tahunId, fn($q) => $q->where('tahun_akademik_id', $this->tahunId))->exists();
+        $hasFact = FactPendaftaran::when($this->tahunId, fn($q) => $q->where('tahun_akademik_id', $this->tahunId))->exists();
+        $hasPmb  = PmbPeminatAgregat::when($this->tahunId, fn($q) => $q->where('tahun_akademik_id', $this->tahunId))->exists();
 
-        if ($hasAgregat) {
+        if ($hasPmb) {
+            $rows = PmbPeminatAgregat::query()
+                ->selectRaw('program_studi_id, SUM(jumlah_peminat) as total')
+                ->when($this->tahunId,    fn($q) => $q->where('tahun_akademik_id', $this->tahunId))
+                ->when($this->jalurId,    fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
+                ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
+                ->when($this->prodiId,    fn($q) => $q->where('program_studi_id', $this->prodiId))
+                ->with('programStudi')
+                ->groupBy('program_studi_id')
+                ->orderByDesc('total')
+                ->limit(10)
+                ->get();
+        } elseif ($hasFact) {
             $rows = FactPendaftaran::query()
                 ->selectRaw('program_studi_id, SUM(jumlah_daftar) as total')
                 ->when($this->tahunId,    fn($q) => $q->where('tahun_akademik_id', $this->tahunId))
                 ->when($this->jalurId,    fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
                 ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
-                ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
+                ->when($this->prodiId,    fn($q) => $q->where('program_studi_id', $this->prodiId))
                 ->with('programStudi')
                 ->groupBy('program_studi_id')
                 ->orderByDesc('total')
                 ->limit(10)
                 ->get();
         } else {
-            $rows = CalonMahasiswa::query()
-                ->selectRaw('program_studi_id, COUNT(*) as total')
-                ->when($this->tahunId,    fn($q) => $q->where('tahun_akademik_id', $this->tahunId))
-                ->when($this->jalurId,    fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
-                ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
-                ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
-                ->with('programStudi')
-                ->groupBy('program_studi_id')
-                ->orderByDesc('total')
-                ->limit(10)
-                ->get();
+            $rows = collect();
         }
 
         return [
@@ -380,10 +400,7 @@ class Dashboard extends Component
         $dPmb = PmbPeminatAgregat::whereIn('program_studi_id', $prodiIds)
             ->when($this->tahunId, fn($q) => $q->where('tahun_akademik_id', $this->tahunId))
             ->sum('jumlah_peminat');
-        $dCama = CalonMahasiswa::whereIn('program_studi_id', $prodiIds)
-            ->when($this->tahunId, fn($q) => $q->where('tahun_akademik_id', $this->tahunId))
-            ->count();
-        $d = max((int) $dFact, (int) $dPmb, (int) $dCama);
+        $d = max((int) $dFact, (int) $dPmb);
 
         $lAgregat = FactKelulusan::whereIn('program_studi_id', $prodiIds)
             ->when($this->tahunId, fn($q) => $q->where('tahun_akademik_id', $this->tahunId))
