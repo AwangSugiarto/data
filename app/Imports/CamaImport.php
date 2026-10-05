@@ -134,6 +134,29 @@ class CamaImport implements ToCollection, WithHeadingRow
         return null;
     }
 
+    // ── Fallback resolusi wilayah dari nama asal sekolah ───────────────────────
+    private function resolveWilayahFromSekolah(?string $asalSekolah): ?int
+    {
+        if (!$asalSekolah) return null;
+        $sekolah = strtoupper(trim($asalSekolah));
+
+        if (str_contains($sekolah, 'PALEMBANG')) {
+            foreach ($this->wilayahCache as $k => $id) {
+                if (str_contains(strtoupper($k), 'PALEMBANG')) return $id;
+            }
+        }
+
+        foreach ($this->wilayahCache as $k => $id) {
+            [$wKab] = explode('|', $k, 2);
+            $clean = trim(str_ireplace(['kabupaten ', 'kota '], '', $wKab));
+            if (strlen($clean) >= 4 && preg_match('/\b' . preg_quote($clean, '/') . '\b/i', $sekolah)) {
+                return $id;
+            }
+        }
+
+        return null;
+    }
+
     // ── Proses koleksi baris ──────────────────────────────────────────────────
     public function collection(Collection $rows): void
     {
@@ -181,6 +204,9 @@ class CamaImport implements ToCollection, WithHeadingRow
                 $row['provinsi'] ?? null,
                 $row['kecamatan'] ?? null
             );
+            if (!$wilayahId && !empty($row['asal_sekolah'])) {
+                $wilayahId = $this->resolveWilayahFromSekolah($row['asal_sekolah']);
+            }
 
             $uktId = !empty($row['ukt'])
                 ? ($this->uktCache[(string) trim($row['ukt'])] ?? null)

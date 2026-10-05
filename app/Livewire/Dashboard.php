@@ -2,18 +2,21 @@
 
 namespace App\Livewire;
 
+use App\Models\CalonMahasiswa;
 use App\Models\DimFakultas;
 use App\Models\DimJalurSeleksi;
+use App\Models\DimKelompokUkt;
+use App\Models\DimProgramStudi;
 use App\Models\DimTahunAkademik;
+use App\Models\DimWarganegara;
+use App\Models\DimWilayah;
 use App\Models\FactKelulusan;
 use App\Models\FactKuota;
 use App\Models\FactPendaftaran;
-use App\Models\FactRegistrasi;
 use App\Models\FactPendaftarIndividu;
-use App\Models\DimWilayah;
-use App\Models\DimKelompokUkt;
-use App\Models\DimWarganegara;
-use App\Models\DimProgramStudi;
+use App\Models\FactRegistrasi;
+use App\Models\PmbDayaTampung;
+use App\Models\PmbPeminatAgregat;
 use Illuminate\Support\Facades\DB;
 use Livewire\Component;
 
@@ -39,8 +42,11 @@ class Dashboard extends Component
 
     public function mount(): void
     {
-        // Default ke tahun terbaru yang memiliki data pendaftaran
-        $latest = DimTahunAkademik::whereHas('factPendaftaran')->orderByDesc('tahun')->first();
+        // Default ke tahun terbaru yang memiliki data pendaftaran (agregat maupun individu)
+        $latest = DimTahunAkademik::where(function($q) {
+            $q->whereHas('factPendaftaran')
+              ->orWhereHas('calonMahasiswa');
+        })->orderByDesc('tahun')->first();
         
         // Fallback jika belum ada data sama sekali
         if (!$latest) {
@@ -79,22 +85,51 @@ class Dashboard extends Component
     {
         $tId = $overrideTahunId !== false ? $overrideTahunId : $this->tahunId;
 
+        // Kuota: ambil dari PmbDayaTampung atau FactKuota
+        $kuotaPmb = PmbDayaTampung::query()
+            ->when($tId,   fn($q) => $q->where('tahun_akademik_id', $tId))
+            ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
+            ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
+            ->when($this->jalurId,   fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
+            ->sum('daya_tampung');
+
+        $kuotaFact = FactKuota::query()
+            ->when($tId,   fn($q) => $q->where('tahun_akademik_id', $tId))
+            ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
+            ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
+            ->when($this->jalurId,   fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
+            ->sum('kuota_akhir');
+
+        $kuota = max((int)$kuotaPmb, (int)$kuotaFact);
+
+        // Pendaftar: agregat (PmbPeminatAgregat / FactPendaftaran) atau fallback ke CalonMahasiswa
+        $pendaftarAgregat = PmbPeminatAgregat::query()
+            ->when($tId,   fn($q) => $q->where('tahun_akademik_id', $tId))
+            ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
+            ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
+            ->when($this->jalurId,   fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
+            ->sum('jumlah_peminat');
+
+        $pendaftarFact = FactPendaftaran::query()
+            ->when($tId,   fn($q) => $q->where('tahun_akademik_id', $tId))
+            ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
+            ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
+            ->when($this->jalurId,   fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
+            ->sum('jumlah_daftar');
+
+        $pendaftarCama = CalonMahasiswa::query()
+            ->when($tId,   fn($q) => $q->where('tahun_akademik_id', $tId))
+            ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
+            ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
+            ->when($this->jalurId,   fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
+            ->count();
+
+        $pendaftar = max((int)$pendaftarAgregat, (int)$pendaftarFact, (int)$pendaftarCama);
+
         return [
-            'kuota'     => \App\Models\PmbDayaTampung::query()
-                ->when($tId,   fn($q) => $q->where('tahun_akademik_id', $tId))
-                ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
-                ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
-                ->when($this->jalurId,   fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
-                ->sum('daya_tampung'),
-
-            'pendaftar' => \App\Models\PmbPeminatAgregat::query()
-                ->when($tId,   fn($q) => $q->where('tahun_akademik_id', $tId))
-                ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
-                ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
-                ->when($this->jalurId,   fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
-                ->sum('jumlah_peminat'),
-
-            'lulus'     => \App\Models\CalonMahasiswa::query()
+            'kuota'     => $kuota,
+            'pendaftar' => $pendaftar,
+            'lulus'     => CalonMahasiswa::query()
                 ->where(function($q) {
                     $q->where('is_lulus', true)
                       ->orWhereHas('mahasiswa');
@@ -105,7 +140,7 @@ class Dashboard extends Component
                 ->when($this->jalurId, fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
                 ->count(),
 
-            'registrasi' => \App\Models\CalonMahasiswa::query()
+            'registrasi' => CalonMahasiswa::query()
                 ->whereHas('mahasiswa')
                 ->when($tId,   fn($q) => $q->where('tahun_akademik_id', $tId))
                 ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
@@ -113,7 +148,7 @@ class Dashboard extends Component
                 ->when($this->jalurId, fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
                 ->count(),
 
-            'beasiswa' => \App\Models\CalonMahasiswa::query()
+            'beasiswa' => CalonMahasiswa::query()
                 ->whereHas('mahasiswa')
                 ->whereHas('kelompokUkt', function($q) {
                     $q->where('kelompok', 'like', '%KIP%')->orWhere('kelompok', 'like', '%Beasiswa%');
@@ -124,7 +159,7 @@ class Dashboard extends Component
                 ->when($this->jalurId, fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
                 ->count(),
 
-            'alumni' => \App\Models\CalonMahasiswa::query()
+            'alumni' => CalonMahasiswa::query()
                 ->whereHas('mahasiswa', function($q2) {
                     $q2->where('status_akademik', 'Lulus');
                 })
@@ -160,13 +195,27 @@ class Dashboard extends Component
         foreach ($tahunList as $t) {
             $labels[] = (string) $t->tahun;
 
-            $daftar[] = \App\Models\PmbPeminatAgregat::where('tahun_akademik_id', $t->id)
+            $dAgregat = PmbPeminatAgregat::where('tahun_akademik_id', $t->id)
                 ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
                 ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
                 ->when($this->jalurId,    fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
                 ->sum('jumlah_peminat');
 
-            $lulus[] = \App\Models\CalonMahasiswa::where('tahun_akademik_id', $t->id)
+            $dFact = FactPendaftaran::where('tahun_akademik_id', $t->id)
+                ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
+                ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
+                ->when($this->jalurId,    fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
+                ->sum('jumlah_daftar');
+
+            $dCama = CalonMahasiswa::where('tahun_akademik_id', $t->id)
+                ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
+                ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
+                ->when($this->jalurId,    fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
+                ->count();
+
+            $daftar[] = max((int)$dAgregat, (int)$dFact, (int)$dCama);
+
+            $lulus[] = CalonMahasiswa::where('tahun_akademik_id', $t->id)
                 ->where(function($q) {
                     $q->where('is_lulus', true)
                       ->orWhereHas('mahasiswa');
@@ -176,7 +225,7 @@ class Dashboard extends Component
                 ->when($this->jalurId,    fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
                 ->count();
 
-            $registrasi[] = \App\Models\CalonMahasiswa::where('tahun_akademik_id', $t->id)
+            $registrasi[] = CalonMahasiswa::where('tahun_akademik_id', $t->id)
                 ->whereHas('mahasiswa')
                 ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
                 ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
@@ -195,11 +244,26 @@ class Dashboard extends Component
         $data   = [];
 
         foreach ($jalurList as $j) {
-            $total = FactPendaftaran::where('jalur_seleksi_id', $j->id)
+            $totalFact = FactPendaftaran::where('jalur_seleksi_id', $j->id)
                 ->when($this->tahunId,    fn($q) => $q->where('tahun_akademik_id', $this->tahunId))
                 ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
                 ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
                 ->sum('jumlah_daftar');
+
+            $totalAgregat = PmbPeminatAgregat::where('jalur_seleksi_id', $j->id)
+                ->when($this->tahunId,    fn($q) => $q->where('tahun_akademik_id', $this->tahunId))
+                ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
+                ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
+                ->sum('jumlah_peminat');
+
+            $totalCama = CalonMahasiswa::where('jalur_seleksi_id', $j->id)
+                ->when($this->tahunId,    fn($q) => $q->where('tahun_akademik_id', $this->tahunId))
+                ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
+                ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
+                ->count();
+
+            $total = max((int)$totalAgregat, (int)$totalFact, (int)$totalCama);
+
             if ($total > 0) {
                 $labels[] = $j->nama_jalur;
                 $data[]   = $total;
@@ -212,17 +276,34 @@ class Dashboard extends Component
     // ─── Chart 3: Top 10 Prodi per Pendaftar ─────────────────────────────────
     private function chartTopProdi(): array
     {
-        $rows = FactPendaftaran::query()
-            ->selectRaw('program_studi_id, SUM(jumlah_daftar) as total')
-            ->when($this->tahunId,    fn($q) => $q->where('tahun_akademik_id', $this->tahunId))
-            ->when($this->jalurId,    fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
-            ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
-            ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
-            ->with('programStudi')
-            ->groupBy('program_studi_id')
-            ->orderByDesc('total')
-            ->limit(10)
-            ->get();
+        $hasAgregat = FactPendaftaran::when($this->tahunId, fn($q) => $q->where('tahun_akademik_id', $this->tahunId))->exists()
+                   || PmbPeminatAgregat::when($this->tahunId, fn($q) => $q->where('tahun_akademik_id', $this->tahunId))->exists();
+
+        if ($hasAgregat) {
+            $rows = FactPendaftaran::query()
+                ->selectRaw('program_studi_id, SUM(jumlah_daftar) as total')
+                ->when($this->tahunId,    fn($q) => $q->where('tahun_akademik_id', $this->tahunId))
+                ->when($this->jalurId,    fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
+                ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
+                ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
+                ->with('programStudi')
+                ->groupBy('program_studi_id')
+                ->orderByDesc('total')
+                ->limit(10)
+                ->get();
+        } else {
+            $rows = CalonMahasiswa::query()
+                ->selectRaw('program_studi_id, COUNT(*) as total')
+                ->when($this->tahunId,    fn($q) => $q->where('tahun_akademik_id', $this->tahunId))
+                ->when($this->jalurId,    fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
+                ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
+                ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
+                ->with('programStudi')
+                ->groupBy('program_studi_id')
+                ->orderByDesc('total')
+                ->limit(10)
+                ->get();
+        }
 
         return [
             'labels' => $rows->map(fn($r) => $r->programStudi?->nama_prodi ?? 'Unknown')->all(),
@@ -285,33 +366,43 @@ class Dashboard extends Component
     /** Helper: hitung agregat (kuota, daftar, lulus, registrasi) untuk kumpulan prodi ID */
     private function getFakultasAggregates(\Illuminate\Support\Collection $prodiIds): array
     {
-        $k = FactKuota::whereIn('program_studi_id', $prodiIds)
+        $kFact = FactKuota::whereIn('program_studi_id', $prodiIds)
             ->when($this->tahunId, fn($q) => $q->where('tahun_akademik_id', $this->tahunId))
             ->sum('kuota_akhir');
+        $kPmb = PmbDayaTampung::whereIn('program_studi_id', $prodiIds)
+            ->when($this->tahunId, fn($q) => $q->where('tahun_akademik_id', $this->tahunId))
+            ->sum('daya_tampung');
+        $k = max((int) $kFact, (int) $kPmb);
 
-        $d = FactPendaftaran::whereIn('program_studi_id', $prodiIds)
+        $dFact = FactPendaftaran::whereIn('program_studi_id', $prodiIds)
             ->when($this->tahunId, fn($q) => $q->where('tahun_akademik_id', $this->tahunId))
             ->sum('jumlah_daftar');
+        $dPmb = PmbPeminatAgregat::whereIn('program_studi_id', $prodiIds)
+            ->when($this->tahunId, fn($q) => $q->where('tahun_akademik_id', $this->tahunId))
+            ->sum('jumlah_peminat');
+        $dCama = CalonMahasiswa::whereIn('program_studi_id', $prodiIds)
+            ->when($this->tahunId, fn($q) => $q->where('tahun_akademik_id', $this->tahunId))
+            ->count();
+        $d = max((int) $dFact, (int) $dPmb, (int) $dCama);
 
         $lAgregat = FactKelulusan::whereIn('program_studi_id', $prodiIds)
             ->when($this->tahunId, fn($q) => $q->where('tahun_akademik_id', $this->tahunId))
             ->sum('jumlah_lulus');
 
-        $lIndividu = \App\Models\CalonMahasiswa::whereIn('program_studi_id', $prodiIds)
+        $lIndividu = CalonMahasiswa::whereIn('program_studi_id', $prodiIds)
             ->where(fn($q) => $q->where('is_lulus', true)->orWhereHas('mahasiswa'))
             ->when($this->tahunId, fn($q) => $q->where('tahun_akademik_id', $this->tahunId))
             ->count();
-
         $l = max((int) $lAgregat, $lIndividu);
 
-        $rIndividu = \App\Models\CalonMahasiswa::whereIn('program_studi_id', $prodiIds)
+        $rIndividu = CalonMahasiswa::whereIn('program_studi_id', $prodiIds)
             ->whereHas('mahasiswa')
             ->when($this->tahunId, fn($q) => $q->where('tahun_akademik_id', $this->tahunId))
             ->count();
 
         $rAgregat = 0;
-        if (class_exists(\App\Models\FactRegistrasi::class)) {
-            $rAgregat = \App\Models\FactRegistrasi::whereIn('program_studi_id', $prodiIds)
+        if (class_exists(FactRegistrasi::class)) {
+            $rAgregat = FactRegistrasi::whereIn('program_studi_id', $prodiIds)
                 ->when($this->tahunId, fn($q) => $q->where('tahun_akademik_id', $this->tahunId))
                 ->sum('jumlah_registrasi');
         }
@@ -319,12 +410,26 @@ class Dashboard extends Component
 
         return [(int) $k, (int) $d, $l, $r];
     }
+
+    private function getIndividuWilayahModel(): string
+    {
+        $camaCount = CalonMahasiswa::when($this->tahunId, fn($q) => $q->where('tahun_akademik_id', $this->tahunId))
+            ->whereNotNull('wilayah_id')->count();
+        $factCount = FactPendaftarIndividu::when($this->tahunId, fn($q) => $q->where('tahun_akademik_id', $this->tahunId))
+            ->whereNotNull('wilayah_id')->count();
+
+        return $camaCount >= $factCount ? CalonMahasiswa::class : FactPendaftarIndividu::class;
+    }
+
     // ─── Chart 5: Sebaran Wilayah Asal ───────────────────────────────────────
     private function chartWilayah(): array
     {
-        $rows = FactPendaftarIndividu::query()
-            ->selectRaw('dim_wilayah.provinsi, count(fact_pendaftar_individu.id) as total')
-            ->join('dim_wilayah', 'dim_wilayah.id', '=', 'fact_pendaftar_individu.wilayah_id')
+        $model = $this->getIndividuWilayahModel();
+        $table = (new $model)->getTable();
+
+        $rows = $model::query()
+            ->selectRaw("dim_wilayah.provinsi, count({$table}.id) as total")
+            ->join('dim_wilayah', 'dim_wilayah.id', '=', "{$table}.wilayah_id")
             ->when($this->tahunId,    fn($q) => $q->where('tahun_akademik_id', $this->tahunId))
             ->when($this->jalurId,    fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
             ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
@@ -337,9 +442,9 @@ class Dashboard extends Component
         })->toArray();
 
         // Top 10 Kabupaten ATAU Semua Kabupaten di Provinsi terpilih
-        $kabQuery = FactPendaftarIndividu::query()
-            ->selectRaw('dim_wilayah.kabupaten_kota, dim_wilayah.provinsi, count(fact_pendaftar_individu.id) as total')
-            ->join('dim_wilayah', 'dim_wilayah.id', '=', 'fact_pendaftar_individu.wilayah_id')
+        $kabQuery = $model::query()
+            ->selectRaw("dim_wilayah.kabupaten_kota, dim_wilayah.provinsi, count({$table}.id) as total")
+            ->join('dim_wilayah', 'dim_wilayah.id', '=', "{$table}.wilayah_id")
             ->when($this->tahunId,    fn($q) => $q->where('tahun_akademik_id', $this->tahunId))
             ->when($this->jalurId,    fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
             ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
@@ -365,6 +470,9 @@ class Dashboard extends Component
     // ─── Chart 6: Sebaran UKT ──────────────────────────────────────────────
     private function chartUkt(): array
     {
+        $useCama = CalonMahasiswa::when($this->tahunId, fn($q) => $q->where('tahun_akademik_id', $this->tahunId))
+            ->whereNotNull('kelompok_ukt_id')->exists();
+
         // Crosstab UKT x Jalur
         $jalurList = DimJalurSeleksi::orderBy('nama_jalur')->get();
         $uktList   = DimKelompokUkt::orderBy('kelompok')->get();
@@ -373,12 +481,21 @@ class Dashboard extends Component
         foreach ($jalurList as $j) {
             $row = ['jalur' => $j->nama_jalur, 'total' => 0, 'ukts' => []];
             foreach ($uktList as $u) {
-                $count = FactPendaftarIndividu::where('jalur_seleksi_id', $j->id)
-                    ->where('kelompok_ukt_id', $u->id)
-                    ->when($this->tahunId,    fn($q) => $q->where('tahun_akademik_id', $this->tahunId))
-                    ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
-                    ->when($this->prodiId,    fn($q) => $q->where('program_studi_id', $this->prodiId))
-                    ->count();
+                if ($useCama) {
+                    $count = CalonMahasiswa::where('jalur_seleksi_id', $j->id)
+                        ->where('kelompok_ukt_id', $u->id)
+                        ->when($this->tahunId,    fn($q) => $q->where('tahun_akademik_id', $this->tahunId))
+                        ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
+                        ->when($this->prodiId,    fn($q) => $q->where('program_studi_id', $this->prodiId))
+                        ->count();
+                } else {
+                    $count = FactPendaftarIndividu::where('jalur_seleksi_id', $j->id)
+                        ->where('kelompok_ukt_id', $u->id)
+                        ->when($this->tahunId,    fn($q) => $q->where('tahun_akademik_id', $this->tahunId))
+                        ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
+                        ->when($this->prodiId,    fn($q) => $q->where('program_studi_id', $this->prodiId))
+                        ->count();
+                }
                 $row['ukts'][$u->kelompok] = $count;
                 $row['total'] += $count;
             }
@@ -400,7 +517,8 @@ class Dashboard extends Component
         $chartPie = compact('labels', 'data');
 
         // Helper closure untuk base query individu
-        $baseQ = fn() => DB::table('fact_pendaftar_individu as f')
+        $table = $useCama ? 'calon_mahasiswas' : 'fact_pendaftar_individu';
+        $baseQ = fn() => DB::table($table . ' as f')
             ->when($this->tahunId,    fn($q) => $q->where('f.tahun_akademik_id', $this->tahunId))
             ->when($this->jalurId,    fn($q) => $q->where('f.jalur_seleksi_id',  $this->jalurId))
             ->when($this->prodiId,    fn($q) => $q->where('f.program_studi_id',  $this->prodiId))
@@ -468,7 +586,12 @@ class Dashboard extends Component
     // ─── Chart 7: Profil Pendaftar (Gender & Sekolah) ──────────────────────
     private function chartProfil(): array
     {
-        $baseQuery = FactPendaftarIndividu::query()
+        $useCama = CalonMahasiswa::when($this->tahunId, fn($q) => $q->where('tahun_akademik_id', $this->tahunId))
+            ->where(fn($q) => $q->whereNotNull('jenis_kelamin')->orWhereNotNull('asal_sekolah'))->exists();
+
+        $model = $useCama ? CalonMahasiswa::class : FactPendaftarIndividu::class;
+
+        $baseQuery = $model::query()
             ->when($this->tahunId,    fn($q) => $q->where('tahun_akademik_id', $this->tahunId))
             ->when($this->jalurId,    fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
             ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
@@ -477,12 +600,14 @@ class Dashboard extends Component
         $byGender = (clone $baseQuery)
             ->selectRaw('jenis_kelamin, count(id) as total')
             ->whereNotNull('jenis_kelamin')
+            ->where('jenis_kelamin', '!=', '')
             ->groupBy('jenis_kelamin')
             ->get();
             
         $byJenisSekolah = (clone $baseQuery)
             ->selectRaw('jenis_sekolah, count(id) as total')
             ->whereNotNull('jenis_sekolah')
+            ->where('jenis_sekolah', '!=', '')
             ->groupBy('jenis_sekolah')
             ->orderByDesc('total')
             ->get();
@@ -490,6 +615,7 @@ class Dashboard extends Component
         $topSekolah = (clone $baseQuery)
             ->selectRaw('asal_sekolah, jenis_sekolah, count(id) as total')
             ->whereNotNull('asal_sekolah')
+            ->where('asal_sekolah', '!=', '')
             ->when($this->searchSekolah, fn($q) => $q->where('asal_sekolah', 'like', '%' . $this->searchSekolah . '%'))
             ->when($this->filterJenisSekolah, fn($q) => $q->where('jenis_sekolah', $this->filterJenisSekolah))
             ->groupBy('asal_sekolah', 'jenis_sekolah')
@@ -499,7 +625,9 @@ class Dashboard extends Component
             ->toArray();
 
         // Ambil list unik jenis sekolah untuk dropdown filter
-        $listJenisSekolah = FactPendaftarIndividu::whereNotNull('jenis_sekolah')->select('jenis_sekolah')->distinct()->orderBy('jenis_sekolah')->pluck('jenis_sekolah')->toArray();
+        $listJenisSekolah = $model::whereNotNull('jenis_sekolah')
+            ->where('jenis_sekolah', '!=', '')
+            ->select('jenis_sekolah')->distinct()->orderBy('jenis_sekolah')->pluck('jenis_sekolah')->toArray();
 
         return [
             'gender' => [
@@ -527,9 +655,11 @@ class Dashboard extends Component
     public function selectKabupaten($kabupatenNama)
     {
         $this->selectedKabupaten = $kabupatenNama;
+        $model = $this->getIndividuWilayahModel();
+        $table = (new $model)->getTable();
         
-        $baseQuery = FactPendaftarIndividu::query()
-            ->join('dim_wilayah', 'dim_wilayah.id', '=', 'fact_pendaftar_individu.wilayah_id')
+        $baseQuery = $model::query()
+            ->join('dim_wilayah', 'dim_wilayah.id', '=', "{$table}.wilayah_id")
             ->where('dim_wilayah.kabupaten_kota', $kabupatenNama)
             ->when($this->selectedProvinsi, fn($q) => $q->where('dim_wilayah.provinsi', $this->selectedProvinsi))
             ->when($this->tahunId,    fn($q) => $q->where('tahun_akademik_id', $this->tahunId))
@@ -539,26 +669,35 @@ class Dashboard extends Component
 
         $total = (clone $baseQuery)->count();
         
-        $byStatus = (clone $baseQuery)
-            ->selectRaw('status, count(fact_pendaftar_individu.id) as count')
-            ->groupBy('status')
-            ->pluck('count', 'status')->toArray();
+        $hasStatusCol = \Illuminate\Support\Facades\Schema::hasColumn($table, 'status');
+        if ($hasStatusCol) {
+            $byStatus = (clone $baseQuery)
+                ->selectRaw("status, count({$table}.id) as count")
+                ->groupBy('status')
+                ->pluck('count', 'status')->toArray();
+        } else {
+            $lulusCount = (clone $baseQuery)->where('is_lulus', true)->count();
+            $regCount   = (clone $baseQuery)->whereHas('mahasiswa')->count();
+            $byStatus   = ['Lulus' => $lulusCount, 'Registrasi' => $regCount];
+        }
             
         $byGender = (clone $baseQuery)
-            ->selectRaw('jenis_kelamin, count(fact_pendaftar_individu.id) as count')
+            ->selectRaw("jenis_kelamin, count({$table}.id) as count")
             ->whereNotNull('jenis_kelamin')
+            ->where('jenis_kelamin', '!=', '')
             ->groupBy('jenis_kelamin')
             ->pluck('count', 'jenis_kelamin')->toArray();
             
         $byJenisSekolah = (clone $baseQuery)
-            ->selectRaw('jenis_sekolah, count(fact_pendaftar_individu.id) as count')
+            ->selectRaw("jenis_sekolah, count({$table}.id) as count")
             ->whereNotNull('jenis_sekolah')
+            ->where('jenis_sekolah', '!=', '')
             ->groupBy('jenis_sekolah')
             ->pluck('count', 'jenis_sekolah')->toArray();
             
         $byJalur = (clone $baseQuery)
-            ->join('dim_jalur_seleksi', 'dim_jalur_seleksi.id', '=', 'fact_pendaftar_individu.jalur_seleksi_id')
-            ->selectRaw('dim_jalur_seleksi.nama_jalur, count(fact_pendaftar_individu.id) as count')
+            ->join('dim_jalur_seleksi', 'dim_jalur_seleksi.id', '=', "{$table}.jalur_seleksi_id")
+            ->selectRaw("dim_jalur_seleksi.nama_jalur, count({$table}.id) as count")
             ->groupBy('dim_jalur_seleksi.nama_jalur')
             ->pluck('count', 'dim_jalur_seleksi.nama_jalur')->toArray();
 
@@ -576,11 +715,13 @@ class Dashboard extends Component
     public function showMahasiswaDetail()
     {
         $this->showRekapModal = false;
+        $model = $this->getIndividuWilayahModel();
+        $table = (new $model)->getTable();
         
-        $this->mahasiswaList = FactPendaftarIndividu::query()
-            ->select('fact_pendaftar_individu.*', 'dim_wilayah.kabupaten_kota', 'dim_jalur_seleksi.nama_jalur')
-            ->join('dim_wilayah', 'dim_wilayah.id', '=', 'fact_pendaftar_individu.wilayah_id')
-            ->leftJoin('dim_jalur_seleksi', 'dim_jalur_seleksi.id', '=', 'fact_pendaftar_individu.jalur_seleksi_id')
+        $this->mahasiswaList = $model::query()
+            ->select("{$table}.*", 'dim_wilayah.kabupaten_kota', 'dim_jalur_seleksi.nama_jalur')
+            ->join('dim_wilayah', 'dim_wilayah.id', '=', "{$table}.wilayah_id")
+            ->leftJoin('dim_jalur_seleksi', 'dim_jalur_seleksi.id', '=', "{$table}.jalur_seleksi_id")
             ->where('dim_wilayah.kabupaten_kota', $this->selectedKabupaten)
             ->when($this->selectedProvinsi, fn($q) => $q->where('dim_wilayah.provinsi', $this->selectedProvinsi))
             ->when($this->tahunId,    fn($q) => $q->where('tahun_akademik_id', $this->tahunId))

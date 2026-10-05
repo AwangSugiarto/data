@@ -857,7 +857,7 @@
                         <tr class="hover:bg-gray-50 transition">
                             <td class="py-3 px-4 text-center text-gray-400 text-xs font-medium">{{ $i + 1 }}</td>
                             <td class="py-3 px-4 font-medium text-gray-800">{{ $mhs['nama'] ?? '-' }}</td>
-                            <td class="py-3 px-4">{{ $mhs['nomor_tes'] ?? '-' }}</td>
+                            <td class="py-3 px-4">{{ $mhs['nomor_pendaftaran'] ?? $mhs['nomor_tes'] ?? '-' }}</td>
                             <td class="py-3 px-4">{{ $mhs['nama_jalur'] ?? '-' }}</td>
                             <td class="py-3 px-4">{{ $mhs['program_studi']['nama_prodi'] ?? '-' }}</td>
                         </tr>

@@ -35,6 +35,11 @@ class DimTahunAkademik extends Model
         return $this->hasMany(FactRegistrasi::class, 'tahun_akademik_id');
     }
 
+    public function calonMahasiswa(): HasMany
+    {
+        return $this->hasMany(CalonMahasiswa::class, 'tahun_akademik_id');
+    }
+
     public function getActivitylogOptions(): LogOptions
     {
         return LogOptions::defaults()->logFillable();
