@@ -88,6 +88,30 @@ class SimakIntegrationTest extends TestCase
         $this->assertEquals('scheduler', $mhsLog2->trigger);
     }
 
+    public function test_sync_mahasiswa_infers_tahun_from_nim_when_tahun_id_missing(): void
+    {
+        Http::fake([
+            'adminsimak.radenfatah.ac.id/api/v1/mahasiswa*' => Http::response([
+                'data' => [
+                    [
+                        'Nim' => '0617001',
+                        'Nama' => 'ACHMAD SYUKRI TEST',
+                        'Prodi' => 'S1 Hukum Ekonomi Syariah',
+                        'Fakultas' => 'Fakultas Syariah dan Hukum',
+                    ],
+                ],
+                'meta' => ['pagination' => ['current_page' => 1, 'last_page' => 1, 'total' => 1]],
+            ], 200),
+        ]);
+
+        $log = app(SimakSyncService::class)->syncMahasiswa(null, null, 1, 'manual');
+        $this->assertEquals('success', $log->status);
+        $this->assertEquals(0, $log->failed_count);
+        $this->assertEquals(1, $log->created_count);
+        $this->assertDatabaseHas('dim_tahun_akademik', ['tahun' => 20061]);
+        $this->assertDatabaseHas('mahasiswas', ['nim' => '0617001']);
+    }
+
     public function test_sync_pembayaran_pmb_registers_paid_calon_mahasiswa(): void
     {
         $tahun = DimTahunAkademik::firstOrCreate(['tahun' => 20291], ['keterangan' => '2029 Ganjil']);

@@ -457,10 +457,10 @@ class SimakSyncService
         $prodiNama = trim((string) ($row['Prodi'] ?? $row['NamaProdi'] ?? ''));
         $prodi = ($prodiKode !== '' || $prodiNama !== '')
             ? $this->upsertProdi($prodiKode, $prodiNama, $fakultas)[0]
-            : null;
+            : $this->upsertProdi('SIMAK-LAIN', 'Program Studi Lainnya (SIMAK)', $fakultas)[0];
 
         $tahunRaw = trim((string) ($row['TahunID'] ?? $row['tahun_masuk'] ?? $fallbackTahunId ?? ''));
-        $tahunAkademik = $this->resolveTahunAkademik($tahunRaw);
+        $tahunAkademik = $this->resolveTahunAkademik($tahunRaw, $nim);
 
         $statusAkademik = $this->mapStatusAkademik(
             (string) ($row['StatusMhswID'] ?? ''),
@@ -608,14 +608,31 @@ class SimakSyncService
         return [$created, 'created'];
     }
 
-    private function resolveTahunAkademik(string $tahunRaw): ?DimTahunAkademik
+    private function resolveTahunAkademik(string $tahunRaw, string $nim = ''): DimTahunAkademik
     {
         $digits = preg_replace('/\D/', '', $tahunRaw);
-        if ($digits === '' || strlen($digits) < 4) {
-            return null;
+        $kode = null;
+
+        if ($digits !== '' && strlen($digits) >= 4) {
+            $kode = strlen($digits) === 4 ? (int) ($digits . '1') : (int) substr($digits, 0, 5);
+        } elseif (preg_match('/^(\d{2})/', trim($nim), $m)) {
+            $yy = (int) $m[1];
+            $maxYY = ((int) date('y')) + 1;
+            if ($yy <= $maxYY) {
+                $kode = (int) sprintf('20%02d1', $yy);
+            } elseif ($yy >= 80) {
+                $kode = (int) sprintf('19%02d1', $yy);
+            }
         }
 
-        $kode = strlen($digits) === 4 ? (int) ($digits . '1') : (int) substr($digits, 0, 5);
+        if ($kode === null) {
+            $latest = DimTahunAkademik::orderByDesc('tahun')->first();
+            if ($latest) {
+                return $latest;
+            }
+            $kode = (int) (date('Y') . '1');
+        }
+
         $tahun4 = substr((string) $kode, 0, 4);
         $smt = substr((string) $kode, 4, 1) === '2' ? 'Genap' : 'Ganjil';
 
