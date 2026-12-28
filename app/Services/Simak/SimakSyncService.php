@@ -29,6 +29,7 @@ class SimakSyncService
         string $trigger = 'manual',
         ?int $userId = null,
     ): SimakSyncLog {
+        @set_time_limit(300);
         $log = $this->startLog('master', $trigger, $userId, $tahunId, $prodi);
         $stats = ['total' => 0, 'created' => 0, 'updated' => 0, 'skipped' => 0, 'failed' => 0];
         $errors = [];
@@ -161,6 +162,7 @@ class SimakSyncService
         string $trigger = 'manual',
         ?int $userId = null,
     ): SimakSyncLog {
+        @set_time_limit(300);
         $log = $this->startLog('mahasiswa', $trigger, $userId, $tahunId, $prodi);
         $stats = ['total' => 0, 'created' => 0, 'updated' => 0, 'skipped' => 0, 'failed' => 0];
         $errors = [];

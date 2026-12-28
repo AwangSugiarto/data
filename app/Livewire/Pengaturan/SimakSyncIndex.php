@@ -48,9 +48,11 @@ class SimakSyncIndex extends Component
         $prodi = filled($this->filterProdi) ? trim($this->filterProdi) : null;
         $userId = auth()->id();
 
+        $maxMhsPages = $tahun !== null ? 400 : 50;
+
         $log = match ($jenis) {
             'master' => $sync->syncMaster($tahun, $prodi, 20, 'manual', $userId),
-            'mahasiswa' => $sync->syncMahasiswa($tahun, $prodi, 50, 'manual', $userId),
+            'mahasiswa' => $sync->syncMahasiswa($tahun, $prodi, $maxMhsPages, 'manual', $userId),
             'pembayaran' => $sync->syncPembayaranPmb($tahun, $prodi, null, 200, 'manual', $userId),
             'kirim_maba' => $sync->kirimMahasiswaBaru($tahun, $prodi, 100, 'manual', $userId),
             default => null,
@@ -99,6 +101,7 @@ class SimakSyncIndex extends Component
         return view('livewire.pengaturan.simak-sync-index', [
             'isConfigured' => $client->isConfigured(),
             'baseUrl' => $client->baseUrl(),
+            'syncTahunConfig' => trim((string) config('services.simak.sync_tahun', '')),
             'tahunList' => DimTahunAkademik::orderByDesc('tahun')->get(['id', 'tahun', 'keterangan']),
             'prodiList' => DimProgramStudi::orderBy('nama_prodi')->get(['id', 'kode_prodi', 'nama_prodi']),
             'totalSyncedMhs' => Mahasiswa::whereNotNull('simak_synced_at')->count(),

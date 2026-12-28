@@ -44,6 +44,7 @@ return [
         'kurikulum_endpoint' => env('SIMAK_KURIKULUM_ENDPOINT', '/kurikulum'),
         'bill_code' => env('SIMAK_BILL_CODE', '99'),
         'bill_code_ukt' => env('SIMAK_BILL_CODE_UKT', '98'),
+        'sync_tahun' => env('SIMAK_SYNC_TAHUN', ''),
         'timeout' => (int) env('SIMAK_TIMEOUT', 30),
         'verify_tls' => env('SIMAK_VERIFY_TLS'),
     ],

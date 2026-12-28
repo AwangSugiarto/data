@@ -68,10 +68,11 @@
             <div class="bg-white rounded-xl shadow-sm border border-gray-200 p-4">
                 <div class="text-xs font-medium text-gray-500 uppercase">Jadwal Otomatis (WIB)</div>
                 <div class="mt-2 text-xs text-gray-700 space-y-0.5">
-                    <div>01:00 — Master Data</div>
-                    <div>01:30 — Data Mahasiswa</div>
-                    <div>02:00 — Cek Pembayaran PMB</div>
-                    <div>02:30 — Kirim Maba ke SIMAK</div>
+                    <div>01:00 Master · 01:30 Mahasiswa</div>
+                    <div>02:00 Bayar · 02:30 Kirim Maba</div>
+                    <div class="text-indigo-600 font-medium pt-0.5">
+                        Target Tahun: {{ $syncTahunConfig ?: 'Semua (default)' }}
+                    </div>
                 </div>
             </div>
         </div>
