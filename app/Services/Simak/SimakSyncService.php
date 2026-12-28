@@ -250,6 +250,8 @@ class SimakSyncService
             }
 
             $candidates = $query->limit($limit)->get();
+            $notFoundCount = 0;
+            $unpaidCount = 0;
 
             foreach ($candidates as $cama) {
                 $stats['total']++;
@@ -280,6 +282,11 @@ class SimakSyncService
                         $stats['created']++;
                     } else {
                         $stats['skipped']++;
+                        if ($res['status'] === 'NOT_FOUND') {
+                            $notFoundCount++;
+                        } else {
+                            $unpaidCount++;
+                        }
                     }
                 } catch (Throwable $e) {
                     $stats['failed']++;
@@ -295,7 +302,7 @@ class SimakSyncService
                 $log,
                 $status,
                 $stats,
-                "Cek pembayaran selesai ({$stats['total']} diperiksa): {$stats['created']} lunas & ditetapkan registrasi, {$stats['skipped']} belum lunas, {$stats['failed']} gagal.",
+                "Cek pembayaran selesai ({$stats['total']} diperiksa): {$stats['created']} lunas & ditetapkan registrasi, {$unpaidCount} belum lunas, {$notFoundCount} belum ada tagihan di SIMAK, {$stats['failed']} gagal.",
                 $errors,
             );
         } catch (Throwable $e) {

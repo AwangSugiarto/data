@@ -237,6 +237,15 @@ class SimakClient
             throw SimakException::koneksiGagal("mengecek pembayaran {$billkey}", $e->getMessage());
         }
 
+        if ($response->status() === 404) {
+            return [
+                'is_lunas' => false,
+                'status' => 'NOT_FOUND',
+                'jumlah' => null,
+                'raw' => [],
+            ];
+        }
+
         if (! $response->successful()) {
             throw SimakException::fromResponse($response, "mengecek pembayaran {$billkey}");
         }

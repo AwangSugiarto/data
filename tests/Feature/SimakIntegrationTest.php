@@ -132,6 +132,43 @@ class SimakIntegrationTest extends TestCase
         ]);
     }
 
+    public function test_sync_pembayaran_pmb_treats_404_as_skipped(): void
+    {
+        $tahun = DimTahunAkademik::firstOrCreate(['tahun' => 20291], ['keterangan' => '2029 Ganjil']);
+        $fak = DimFakultas::create([
+            'nama_fakultas' => 'Fakultas Test 404',
+            'kode_fakultas' => 'FT404',
+            'status_terkini' => true,
+        ]);
+        $prodi = DimProgramStudi::create([
+            'fakultas_id' => $fak->id,
+            'nama_prodi' => 'Prodi Test 404',
+            'kode_prodi' => 'PT404',
+            'jenjang' => 'S1',
+            'status_terkini' => true,
+        ]);
+
+        CalonMahasiswa::create([
+            'nomor_pendaftaran' => 'PMB-TEST-9904',
+            'nama' => 'Belum Ada Tagihan Test',
+            'tahun_akademik_id' => $tahun->id,
+            'program_studi_id' => $prodi->id,
+            'is_lulus' => true,
+        ]);
+
+        Http::fake([
+            'adminsimak.radenfatah.ac.id/api/v1/payment-status*' => Http::response([
+                'meta' => ['code' => 404, 'status' => 'error', 'message' => 'Tagihan tidak ditemukan'],
+                'data' => null,
+            ], 404),
+        ]);
+
+        $log404 = app(SimakSyncService::class)->syncPembayaranPmb('20291', 'PT404', '98', 50, 'manual');
+        $this->assertEquals('success', $log404->status);
+        $this->assertEquals(0, $log404->failed_count);
+        $this->assertEquals(1, $log404->skipped_count);
+    }
+
     public function test_kirim_mahasiswa_baru_posts_payload_and_marks_pushed(): void
     {
         $tahun = DimTahunAkademik::firstOrCreate(['tahun' => 20291], ['keterangan' => '2029 Ganjil']);
