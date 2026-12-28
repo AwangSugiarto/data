@@ -1,0 +1,182 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\CalonMahasiswa;
+use App\Models\DimFakultas;
+use App\Models\DimProgramStudi;
+use App\Models\DimTahunAkademik;
+use App\Models\Mahasiswa;
+use App\Models\SimakSyncLog;
+use App\Services\Simak\SimakClient;
+use App\Services\Simak\SimakSyncService;
+use Illuminate\Foundation\Testing\DatabaseTransactions;
+use Illuminate\Support\Facades\Http;
+use Tests\TestCase;
+
+class SimakIntegrationTest extends TestCase
+{
+    use DatabaseTransactions;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        config([
+            'services.simak.base_url' => 'https://adminsimak.radenfatah.ac.id/api/v1',
+            'services.simak.token' => 'test-simak-token',
+            'services.simak.bill_code_ukt' => '98',
+        ]);
+    }
+
+    public function test_simak_connection_and_test_command(): void
+    {
+        Http::fake([
+            'adminsimak.radenfatah.ac.id/api/v1/mahasiswa*' => Http::response([
+                'data' => [],
+                'meta' => ['pagination' => ['total' => 1234]],
+            ], 200),
+        ]);
+
+        $res = app(SimakClient::class)->testConnection();
+        $this->assertTrue($res['ok']);
+        $this->assertStringContainsString('1234', $res['message']);
+
+        $this->artisan('simak:test')->assertExitCode(0);
+    }
+
+    public function test_sync_master_and_mahasiswa_creates_and_updates_records(): void
+    {
+        Http::fake([
+            'adminsimak.radenfatah.ac.id/api/v1/mahasiswa*' => Http::response([
+                'data' => [
+                    [
+                        'MhswID' => '2501010099',
+                        'Nama' => 'Budi Santoso SIMAK',
+                        'ProdiID' => 'SMKTI',
+                        'Prodi' => 'Sistem Informasi SIMAK Test',
+                        'Fakultas' => 'Fakultas Sains SIMAK Test',
+                        'TahunID' => '20251',
+                        'StatusMhswID' => 'A',
+                        'StatusMhsw' => 'Aktif',
+                        'Kelamin' => 'L',
+                    ],
+                ],
+                'meta' => ['pagination' => ['current_page' => 1, 'last_page' => 1, 'total' => 1]],
+            ], 200),
+            'adminsimak.radenfatah.ac.id/api/v1/kurikulum*' => Http::response([
+                'data' => [],
+            ], 200),
+        ]);
+
+        $sync = app(SimakSyncService::class);
+
+        $masterLog = $sync->syncMaster('20251', null, 5, 'manual');
+        $this->assertEquals('success', $masterLog->status);
+        $this->assertDatabaseHas('dim_fakultas', ['nama_fakultas' => 'Fakultas Sains SIMAK Test']);
+        $this->assertDatabaseHas('dim_program_studi', ['kode_prodi' => 'SMKTI']);
+
+        $mhsLog = $sync->syncMahasiswa('20251', null, 5, 'manual');
+        $this->assertEquals('success', $mhsLog->status);
+        $this->assertEquals(1, $mhsLog->created_count);
+        $this->assertDatabaseHas('mahasiswas', ['nim' => '2501010099', 'status_akademik' => 'Aktif']);
+
+        // Second sync should update, not duplicate
+        $mhsLog2 = $sync->syncMahasiswa('20251', null, 5, 'scheduler');
+        $this->assertEquals('success', $mhsLog2->status);
+        $this->assertEquals(1, $mhsLog2->updated_count);
+        $this->assertEquals('scheduler', $mhsLog2->trigger);
+    }
+
+    public function test_sync_pembayaran_pmb_registers_paid_calon_mahasiswa(): void
+    {
+        $tahun = DimTahunAkademik::firstOrCreate(['tahun' => 20291], ['keterangan' => '2029 Ganjil']);
+        $fak = DimFakultas::create([
+            'nama_fakultas' => 'Fakultas Test Bayar',
+            'kode_fakultas' => 'FTBYR',
+            'status_terkini' => true,
+        ]);
+        $prodi = DimProgramStudi::create([
+            'fakultas_id' => $fak->id,
+            'nama_prodi' => 'Prodi Test Bayar',
+            'kode_prodi' => 'PTBYR',
+            'jenjang' => 'S1',
+            'status_terkini' => true,
+        ]);
+
+        $cama = CalonMahasiswa::create([
+            'nomor_pendaftaran' => 'PMB-TEST-9901',
+            'nama' => 'Siti Aminah Test',
+            'tahun_akademik_id' => $tahun->id,
+            'program_studi_id' => $prodi->id,
+            'is_lulus' => true,
+        ]);
+
+        Http::fake([
+            'adminsimak.radenfatah.ac.id/api/v1/payment-status*' => Http::response([
+                'data' => [
+                    'paid_flag' => 1,
+                    'status' => 'PAID',
+                    'amount' => 3500000,
+                ],
+            ], 200),
+        ]);
+
+        $log = app(SimakSyncService::class)->syncPembayaranPmb('20291', 'PTBYR', '98', 50, 'manual');
+
+        $this->assertEquals('success', $log->status);
+        $this->assertEquals(1, $log->created_count);
+        $this->assertDatabaseHas('mahasiswas', [
+            'calon_mahasiswa_id' => $cama->id,
+            'status_akademik' => 'Aktif',
+        ]);
+    }
+
+    public function test_kirim_mahasiswa_baru_posts_payload_and_marks_pushed(): void
+    {
+        $tahun = DimTahunAkademik::firstOrCreate(['tahun' => 20291], ['keterangan' => '2029 Ganjil']);
+        $fak = DimFakultas::create([
+            'nama_fakultas' => 'Fakultas Test Push',
+            'kode_fakultas' => 'FTPSH',
+            'status_terkini' => true,
+        ]);
+        $prodi = DimProgramStudi::create([
+            'fakultas_id' => $fak->id,
+            'nama_prodi' => 'Prodi Test Push',
+            'kode_prodi' => 'PTPSH',
+            'jenjang' => 'S1',
+            'status_terkini' => true,
+        ]);
+
+        $cama = CalonMahasiswa::create([
+            'nomor_pendaftaran' => 'PMB-PUSH-9902',
+            'nama' => 'Ahmad Fauzi Test',
+            'tahun_akademik_id' => $tahun->id,
+            'program_studi_id' => $prodi->id,
+            'jenis_kelamin' => 'L',
+            'is_lulus' => true,
+        ]);
+
+        $mhs = Mahasiswa::create([
+            'calon_mahasiswa_id' => $cama->id,
+            'nim' => '2901010099',
+            'tahun_masuk_id' => $tahun->id,
+            'status_akademik' => 'Aktif',
+        ]);
+
+        Http::fake([
+            'adminsimak.radenfatah.ac.id/api/v1/mahasiswa-baru*' => Http::response(['status' => 'ok'], 200),
+        ]);
+
+        $log = app(SimakSyncService::class)->kirimMahasiswaBaru('20291', 'PTPSH', 50, 'manual');
+
+        $this->assertEquals('success', $log->status);
+        $this->assertEquals(1, $log->created_count);
+        $this->assertNotNull($mhs->fresh()->simak_pushed_at);
+        $this->assertInstanceOf(SimakSyncLog::class, $log);
+
+        Http::assertSent(fn ($req) => str_contains($req->url(), '/mahasiswa-baru')
+            && $req['nim'] === '2901010099'
+            && $req['nama_lengkap'] === 'Ahmad Fauzi Test');
+    }
+}

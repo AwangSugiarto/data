@@ -35,4 +35,17 @@ return [
         ],
     ],
 
+    'simak' => [
+        'base_url' => env('SIMAK_BASE_URL', 'https://adminsimak.radenfatah.ac.id/api/v1'),
+        'token' => env('SIMAK_TOKEN'),
+        'mahasiswa_endpoint' => env('SIMAK_MAHASISWA_ENDPOINT', '/mahasiswa'),
+        'mahasiswa_baru_endpoint' => env('SIMAK_MAHASISWA_BARU_ENDPOINT', '/mahasiswa-baru'),
+        'payment_status_endpoint' => env('SIMAK_PAYMENT_STATUS_ENDPOINT', '/payment-status'),
+        'kurikulum_endpoint' => env('SIMAK_KURIKULUM_ENDPOINT', '/kurikulum'),
+        'bill_code' => env('SIMAK_BILL_CODE', '99'),
+        'bill_code_ukt' => env('SIMAK_BILL_CODE_UKT', '98'),
+        'timeout' => (int) env('SIMAK_TIMEOUT', 30),
+        'verify_tls' => env('SIMAK_VERIFY_TLS'),
+    ],
+
 ];

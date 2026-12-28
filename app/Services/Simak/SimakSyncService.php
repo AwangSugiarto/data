@@ -1,0 +1,723 @@
+<?php
+
+namespace App\Services\Simak;
+
+use App\Models\CalonMahasiswa;
+use App\Models\DimFakultas;
+use App\Models\DimProgramStudi;
+use App\Models\DimStatusMahasiswa;
+use App\Models\DimTahunAkademik;
+use App\Models\Mahasiswa;
+use App\Models\SimakSyncLog;
+use Carbon\Carbon;
+use Illuminate\Support\Str;
+use Throwable;
+
+class SimakSyncService
+{
+    public function __construct(
+        private readonly SimakClient $client,
+    ) {}
+
+    /**
+     * 1. Sinkronisasi Master Data (Fakultas, Program Studi, Status Mahasiswa) dari SIMAK.
+     */
+    public function syncMaster(
+        ?string $tahunId = null,
+        ?string $prodi = null,
+        int $maxPages = 20,
+        string $trigger = 'manual',
+        ?int $userId = null,
+    ): SimakSyncLog {
+        $log = $this->startLog('master', $trigger, $userId, $tahunId, $prodi);
+        $stats = ['total' => 0, 'created' => 0, 'updated' => 0, 'skipped' => 0, 'failed' => 0];
+        $errors = [];
+
+        try {
+            // Pastikan status mahasiswa standar SIMAK tersedia di dim_status_mahasiswas
+            $defaultStatuses = [
+                ['kode_status' => 'A', 'nama_status' => 'Aktif', 'warna' => 'green', 'is_aktif_akademik' => true, 'urutan' => 1],
+                ['kode_status' => 'C', 'nama_status' => 'Cuti', 'warna' => 'yellow', 'is_aktif_akademik' => false, 'urutan' => 2],
+                ['kode_status' => 'N', 'nama_status' => 'Stop Out', 'warna' => 'amber', 'is_aktif_akademik' => false, 'urutan' => 3],
+                ['kode_status' => 'L', 'nama_status' => 'Lulus', 'warna' => 'indigo', 'is_aktif_akademik' => false, 'urutan' => 4],
+                ['kode_status' => 'D', 'nama_status' => 'Drop Out', 'warna' => 'red', 'is_aktif_akademik' => false, 'urutan' => 5],
+                ['kode_status' => 'K', 'nama_status' => 'Mengundurkan Diri', 'warna' => 'orange', 'is_aktif_akademik' => false, 'urutan' => 6],
+                ['kode_status' => 'M', 'nama_status' => 'Meninggal', 'warna' => 'gray', 'is_aktif_akademik' => false, 'urutan' => 7],
+            ];
+
+            foreach ($defaultStatuses as $st) {
+                $stats['total']++;
+                $existing = DimStatusMahasiswa::where('kode_status', $st['kode_status'])
+                    ->orWhereRaw('LOWER(nama_status) = ?', [strtolower($st['nama_status'])])
+                    ->first();
+                if (! $existing) {
+                    DimStatusMahasiswa::create($st);
+                    $stats['created']++;
+                } else {
+                    if (blank($existing->kode_status)) {
+                        $existing->update(['kode_status' => $st['kode_status']]);
+                        $stats['updated']++;
+                    } else {
+                        $stats['skipped']++;
+                    }
+                }
+            }
+
+            // Tarik Fakultas & Prodi dari GET /mahasiswa
+            $seenFakultas = [];
+            $seenProdi = [];
+            $page = 1;
+
+            while ($page <= $maxPages) {
+                $result = $this->client->fetchMahasiswaPage($page, $tahunId, $prodi);
+                $rows = $result['data'];
+                if (empty($rows)) {
+                    break;
+                }
+
+                foreach ($rows as $row) {
+                    $fakultasNama = trim((string) ($row['Fakultas'] ?? $row['NamaFakultas'] ?? ''));
+                    $prodiKode = trim((string) ($row['ProdiID'] ?? $row['KodeProdi'] ?? ''));
+                    $prodiNama = trim((string) ($row['Prodi'] ?? $row['NamaProdi'] ?? ''));
+
+                    $fakultas = null;
+                    if ($fakultasNama !== '') {
+                        $fKey = strtolower($fakultasNama);
+                        if (! isset($seenFakultas[$fKey])) {
+                            $stats['total']++;
+                            [$fakultas, $action] = $this->upsertFakultas($fakultasNama);
+                            $seenFakultas[$fKey] = $fakultas;
+                            $stats[$action]++;
+                        } else {
+                            $fakultas = $seenFakultas[$fKey];
+                        }
+                    }
+
+                    if ($prodiNama !== '' || $prodiKode !== '') {
+                        $pKey = strtolower($prodiKode . '|' . $prodiNama);
+                        if (! isset($seenProdi[$pKey])) {
+                            $stats['total']++;
+                            [$prodiModel, $action] = $this->upsertProdi($prodiKode, $prodiNama, $fakultas);
+                            $seenProdi[$pKey] = $prodiModel;
+                            $stats[$action]++;
+                        }
+                    }
+                }
+
+                $pagination = $result['pagination'];
+                $lastPage = (int) ($pagination['last_page'] ?? $pagination['total_pages'] ?? 0);
+                if ($lastPage > 0 && $page >= $lastPage) {
+                    break;
+                }
+                if (count($rows) < 50 && $lastPage === 0) {
+                    break;
+                }
+                $page++;
+            }
+
+            // Tambahan dari GET /kurikulum (opsional, jika endpoint tersedia)
+            try {
+                $kurikulums = $this->client->fetchKurikulum();
+                foreach ($kurikulums as $k) {
+                    $namaProdi = trim((string) ($k['NamaProdi'] ?? ''));
+                    $kodeProdi = trim((string) ($k['ProdiID'] ?? ''));
+                    if ($namaProdi === '' && $kodeProdi === '') {
+                        continue;
+                    }
+                    $pKey = strtolower($kodeProdi . '|' . $namaProdi);
+                    if (! isset($seenProdi[$pKey])) {
+                        $stats['total']++;
+                        [$prodiModel, $action] = $this->upsertProdi($kodeProdi, $namaProdi, null);
+                        $seenProdi[$pKey] = $prodiModel;
+                        $stats[$action]++;
+                    }
+                }
+            } catch (Throwable $e) {
+                $errors[] = 'Kurikulum (opsional): ' . $e->getMessage();
+            }
+
+            return $this->finishLog(
+                $log,
+                empty($errors) ? 'success' : 'partial',
+                $stats,
+                "Master Data selesai: {$stats['created']} baru, {$stats['updated']} diperbarui, {$stats['skipped']} sudah ada.",
+                $errors,
+            );
+        } catch (Throwable $e) {
+            $stats['failed']++;
+            $errors[] = $e->getMessage();
+
+            return $this->finishLog($log, 'failed', $stats, 'Gagal sinkronisasi Master Data: ' . $e->getMessage(), $errors);
+        }
+    }
+
+    /**
+     * 2. Sinkronisasi Data Mahasiswa dari SIMAK (GET /mahasiswa) ke tabel mahasiswas & calon_mahasiswas.
+     */
+    public function syncMahasiswa(
+        ?string $tahunId = null,
+        ?string $prodi = null,
+        int $maxPages = 200,
+        string $trigger = 'manual',
+        ?int $userId = null,
+    ): SimakSyncLog {
+        $log = $this->startLog('mahasiswa', $trigger, $userId, $tahunId, $prodi);
+        $stats = ['total' => 0, 'created' => 0, 'updated' => 0, 'skipped' => 0, 'failed' => 0];
+        $errors = [];
+
+        try {
+            $page = 1;
+            while ($page <= $maxPages) {
+                $result = $this->client->fetchMahasiswaPage($page, $tahunId, $prodi);
+                $rows = $result['data'];
+                if (empty($rows)) {
+                    break;
+                }
+
+                foreach ($rows as $row) {
+                    $stats['total']++;
+                    try {
+                        $action = $this->upsertMahasiswaRow($row, $tahunId);
+                        $stats[$action]++;
+                    } catch (Throwable $e) {
+                        $stats['failed']++;
+                        if (count($errors) < 50) {
+                            $nim = (string) ($row['MhswID'] ?? $row['Nim'] ?? '?');
+                            $errors[] = "NIM {$nim}: " . $e->getMessage();
+                        }
+                    }
+                }
+
+                $pagination = $result['pagination'];
+                $lastPage = (int) ($pagination['last_page'] ?? $pagination['total_pages'] ?? 0);
+                if ($lastPage > 0 && $page >= $lastPage) {
+                    break;
+                }
+                if (count($rows) < 50 && $lastPage === 0) {
+                    break;
+                }
+                $page++;
+            }
+
+            $status = $stats['failed'] > 0 ? ($stats['created'] + $stats['updated'] > 0 ? 'partial' : 'failed') : 'success';
+
+            return $this->finishLog(
+                $log,
+                $status,
+                $stats,
+                "Mahasiswa selesai ({$stats['total']} diproses): {$stats['created']} baru, {$stats['updated']} diperbarui, {$stats['skipped']} dilewati, {$stats['failed']} gagal.",
+                $errors,
+            );
+        } catch (Throwable $e) {
+            $stats['failed']++;
+            $errors[] = $e->getMessage();
+
+            return $this->finishLog($log, 'failed', $stats, 'Gagal sinkronisasi Mahasiswa: ' . $e->getMessage(), $errors);
+        }
+    }
+
+    /**
+     * 3. Cek Status Pembayaran / Registrasi PMB dari SIMAK (GET /payment-status).
+     */
+    public function syncPembayaranPmb(
+        ?string $tahunId = null,
+        ?string $prodi = null,
+        ?string $billCode = null,
+        int $limit = 500,
+        string $trigger = 'manual',
+        ?int $userId = null,
+    ): SimakSyncLog {
+        $log = $this->startLog('pembayaran', $trigger, $userId, $tahunId, $prodi);
+        $stats = ['total' => 0, 'created' => 0, 'updated' => 0, 'skipped' => 0, 'failed' => 0];
+        $errors = [];
+
+        try {
+            $query = CalonMahasiswa::query()
+                ->with(['tahunAkademik', 'programStudi'])
+                ->where('is_lulus', true)
+                ->whereDoesntHave('mahasiswa')
+                ->whereNotNull('nomor_pendaftaran')
+                ->where('nomor_pendaftaran', '!=', '');
+
+            if (filled($tahunId)) {
+                $query->whereHas('tahunAkademik', fn ($q) => $q->where('tahun', (int) $tahunId));
+            }
+            if (filled($prodi)) {
+                $query->whereHas('programStudi', function ($q) use ($prodi) {
+                    $q->where('kode_prodi', $prodi)
+                        ->orWhere('nama_prodi', 'like', "%{$prodi}%");
+                });
+            }
+
+            $candidates = $query->limit($limit)->get();
+
+            foreach ($candidates as $cama) {
+                $stats['total']++;
+                $tahunKode = (string) ($cama->tahunAkademik?->tahun ?? $tahunId ?? '');
+                if ($tahunKode === '') {
+                    $stats['skipped']++;
+                    continue;
+                }
+
+                try {
+                    $res = $this->client->cekPembayaran($cama->nomor_pendaftaran, $tahunKode, $billCode);
+                    if ($res['is_lunas']) {
+                        $nimBaru = trim((string) ($res['raw']['nim'] ?? $res['raw']['MhswID'] ?? ''));
+                        if ($nimBaru === '') {
+                            $nimBaru = 'REG-' . $cama->nomor_pendaftaran;
+                        }
+
+                        Mahasiswa::updateOrCreate(
+                            ['calon_mahasiswa_id' => $cama->id],
+                            [
+                                'nim' => $nimBaru,
+                                'tahun_masuk_id' => $cama->tahun_akademik_id,
+                                'kelompok_ukt_id' => $cama->kelompok_ukt_id,
+                                'status_akademik' => 'Aktif',
+                                'simak_synced_at' => now(),
+                            ],
+                        );
+                        $stats['created']++;
+                    } else {
+                        $stats['skipped']++;
+                    }
+                } catch (Throwable $e) {
+                    $stats['failed']++;
+                    if (count($errors) < 50) {
+                        $errors[] = "No. Daftar {$cama->nomor_pendaftaran}: " . $e->getMessage();
+                    }
+                }
+            }
+
+            $status = $stats['failed'] > 0 ? ($stats['created'] > 0 ? 'partial' : 'failed') : 'success';
+
+            return $this->finishLog(
+                $log,
+                $status,
+                $stats,
+                "Cek pembayaran selesai ({$stats['total']} diperiksa): {$stats['created']} lunas & ditetapkan registrasi, {$stats['skipped']} belum lunas, {$stats['failed']} gagal.",
+                $errors,
+            );
+        } catch (Throwable $e) {
+            $stats['failed']++;
+            $errors[] = $e->getMessage();
+
+            return $this->finishLog($log, 'failed', $stats, 'Gagal cek pembayaran PMB: ' . $e->getMessage(), $errors);
+        }
+    }
+
+    /**
+     * 4. Kirim Data Mahasiswa Baru yang sudah registrasi & memiliki NIM ke SIMAK (POST /mahasiswa-baru).
+     */
+    public function kirimMahasiswaBaru(
+        ?string $tahunId = null,
+        ?string $prodi = null,
+        int $limit = 200,
+        string $trigger = 'manual',
+        ?int $userId = null,
+    ): SimakSyncLog {
+        $log = $this->startLog('kirim_maba', $trigger, $userId, $tahunId, $prodi);
+        $stats = ['total' => 0, 'created' => 0, 'updated' => 0, 'skipped' => 0, 'failed' => 0];
+        $errors = [];
+
+        try {
+            $query = Mahasiswa::query()
+                ->with([
+                    'tahunMasuk',
+                    'kelompokUkt',
+                    'calonMahasiswa.programStudi.fakultas',
+                    'calonMahasiswa.jalurSeleksi',
+                    'calonMahasiswa.tahunAkademik',
+                    'calonMahasiswa.wilayah',
+                    'calonMahasiswa.warganegara',
+                ])
+                ->whereNotNull('nim')
+                ->where('nim', '!=', '')
+                ->whereNull('simak_pushed_at')
+                ->whereHas('calonMahasiswa');
+
+            if (filled($tahunId)) {
+                $query->where(function ($q) use ($tahunId) {
+                    $q->whereHas('tahunMasuk', fn ($t) => $t->where('tahun', (int) $tahunId))
+                        ->orWhereHas('calonMahasiswa.tahunAkademik', fn ($t) => $t->where('tahun', (int) $tahunId));
+                });
+            }
+            if (filled($prodi)) {
+                $query->whereHas('calonMahasiswa.programStudi', function ($q) use ($prodi) {
+                    $q->where('kode_prodi', $prodi)
+                        ->orWhere('nama_prodi', 'like', "%{$prodi}%");
+                });
+            }
+
+            $list = $query->limit($limit)->get();
+
+            foreach ($list as $mhs) {
+                $stats['total']++;
+                $cama = $mhs->calonMahasiswa;
+                if (! $cama) {
+                    $stats['skipped']++;
+                    continue;
+                }
+
+                $payload = [
+                    'nim' => $mhs->nim,
+                    'nomor_peserta' => $cama->nomor_pendaftaran,
+                    'tahun_akademik' => (string) ($mhs->tahunMasuk?->tahun ?? $cama->tahunAkademik?->tahun ?? ''),
+                    'jalur_masuk' => $cama->jalurSeleksi?->nama_jalur,
+                    'nama_lengkap' => $cama->nama,
+                    'jenis_kelamin' => $cama->jenis_kelamin,
+                    'kode_prodi' => $cama->programStudi?->kode_prodi,
+                    'nama_prodi' => $cama->programStudi?->nama_prodi,
+                    'kode_fakultas' => $cama->programStudi?->fakultas?->kode_fakultas,
+                    'kelompok_ukt' => $mhs->kelompokUkt?->nama_kelompok ?? $cama->kelompokUkt?->nama_kelompok,
+                    'biodata_pddikti' => [
+                        'nisn' => $cama->nisn,
+                        'asal_sekolah' => $cama->asal_sekolah,
+                        'npsn' => $cama->npsn,
+                        'kewarganegaraan' => $cama->warganegara?->nama_negara ?? 'ID',
+                        'provinsi' => $cama->wilayah?->provinsi ?? null,
+                        'kabupaten_kota' => $cama->wilayah?->kabupaten_kota ?? null,
+                    ],
+                ];
+
+                try {
+                    $this->client->kirimMahasiswaBaru($payload);
+                    $mhs->forceFill([
+                        'simak_pushed_at' => now(),
+                        'simak_last_error' => null,
+                    ])->save();
+                    $stats['created']++;
+                } catch (Throwable $e) {
+                    $mhs->forceFill(['simak_last_error' => $e->getMessage()])->save();
+                    $stats['failed']++;
+                    if (count($errors) < 50) {
+                        $errors[] = "NIM {$mhs->nim}: " . $e->getMessage();
+                    }
+                }
+            }
+
+            $status = $stats['failed'] > 0 ? ($stats['created'] > 0 ? 'partial' : 'failed') : 'success';
+
+            return $this->finishLog(
+                $log,
+                $status,
+                $stats,
+                "Kirim mahasiswa baru selesai ({$stats['total']} diproses): {$stats['created']} terkirim, {$stats['skipped']} dilewati, {$stats['failed']} gagal.",
+                $errors,
+            );
+        } catch (Throwable $e) {
+            $stats['failed']++;
+            $errors[] = $e->getMessage();
+
+            return $this->finishLog($log, 'failed', $stats, 'Gagal kirim mahasiswa baru: ' . $e->getMessage(), $errors);
+        }
+    }
+
+    /**
+     * Jalankan semua 4 jenis sinkronisasi berurutan.
+     *
+     * @return array<string, SimakSyncLog>
+     */
+    public function syncAll(?string $tahunId = null, ?string $prodi = null, string $trigger = 'manual', ?int $userId = null): array
+    {
+        return [
+            'master' => $this->syncMaster($tahunId, $prodi, 20, $trigger, $userId),
+            'mahasiswa' => $this->syncMahasiswa($tahunId, $prodi, 200, $trigger, $userId),
+            'pembayaran' => $this->syncPembayaranPmb($tahunId, $prodi, null, 500, $trigger, $userId),
+            'kirim_maba' => $this->kirimMahasiswaBaru($tahunId, $prodi, 200, $trigger, $userId),
+        ];
+    }
+
+    /**
+     * Upsert 1 baris data mahasiswa dari respons GET /mahasiswa SIMAK.
+     *
+     * @param  array<string, mixed>  $row
+     * @return 'created'|'updated'|'skipped'
+     */
+    private function upsertMahasiswaRow(array $row, ?string $fallbackTahunId = null): string
+    {
+        $nim = trim((string) ($row['MhswID'] ?? $row['Nim'] ?? $row['nim'] ?? $row['NIM'] ?? ''));
+        $nama = trim((string) ($row['Nama'] ?? $row['nama'] ?? $row['nama_lengkap'] ?? ''));
+
+        if ($nim === '' || $nama === '') {
+            return 'skipped';
+        }
+
+        $fakultasNama = trim((string) ($row['Fakultas'] ?? $row['NamaFakultas'] ?? ''));
+        $fakultas = $fakultasNama !== '' ? $this->upsertFakultas($fakultasNama)[0] : null;
+
+        $prodiKode = trim((string) ($row['ProdiID'] ?? $row['KodeProdi'] ?? ''));
+        $prodiNama = trim((string) ($row['Prodi'] ?? $row['NamaProdi'] ?? ''));
+        $prodi = ($prodiKode !== '' || $prodiNama !== '')
+            ? $this->upsertProdi($prodiKode, $prodiNama, $fakultas)[0]
+            : null;
+
+        $tahunRaw = trim((string) ($row['TahunID'] ?? $row['tahun_masuk'] ?? $fallbackTahunId ?? ''));
+        $tahunAkademik = $this->resolveTahunAkademik($tahunRaw);
+
+        $statusAkademik = $this->mapStatusAkademik(
+            (string) ($row['StatusMhswID'] ?? ''),
+            (string) ($row['StatusMhsw'] ?? $row['status'] ?? ''),
+            $row['TanggalLulus'] ?? $row['tanggal_lulus'] ?? null,
+        );
+
+        $tanggalLulus = $this->parseDate($row['TanggalLulus'] ?? $row['tanggal_lulus'] ?? null);
+        $jkRaw = strtoupper(trim((string) ($row['Kelamin'] ?? $row['jenis_kelamin'] ?? '')));
+        $jenisKelamin = match ($jkRaw) {
+            'L', 'LAKI-LAKI', 'P_M', 'M' => 'L',
+            'P', 'W', 'PEREMPUAN', 'WANITA', 'F' => 'P',
+            default => null,
+        };
+
+        $existing = Mahasiswa::with('calonMahasiswa')->where('nim', $nim)->first();
+
+        if ($existing) {
+            $existing->update([
+                'tahun_masuk_id' => $tahunAkademik?->id ?? $existing->tahun_masuk_id,
+                'status_akademik' => $statusAkademik,
+                'tanggal_lulus' => $tanggalLulus ?? $existing->tanggal_lulus,
+                'simak_synced_at' => now(),
+            ]);
+
+            if ($existing->calonMahasiswa) {
+                $existing->calonMahasiswa->update(array_filter([
+                    'nama' => $nama,
+                    'program_studi_id' => $prodi?->id,
+                    'jenis_kelamin' => $jenisKelamin,
+                ], fn ($v) => $v !== null));
+            }
+
+            return 'updated';
+        }
+
+        // Cari CalonMahasiswa terkait berdasarkan nomor pendaftaran atau buat baru
+        $noDaftar = trim((string) ($row['PMBID'] ?? $row['NoPendaftaran'] ?? ''));
+        $cama = null;
+        if ($noDaftar !== '') {
+            $cama = CalonMahasiswa::where('nomor_pendaftaran', $noDaftar)->first();
+        }
+        if (! $cama) {
+            $cama = CalonMahasiswa::where('nomor_pendaftaran', 'SIMAK-' . $nim)->first();
+        }
+
+        if (! $cama) {
+            $cama = CalonMahasiswa::create([
+                'nomor_pendaftaran' => $noDaftar !== '' ? $noDaftar : 'SIMAK-' . $nim,
+                'nama' => $nama,
+                'tahun_akademik_id' => $tahunAkademik?->id,
+                'program_studi_id' => $prodi?->id,
+                'jenis_kelamin' => $jenisKelamin,
+                'is_lulus' => true,
+            ]);
+        }
+
+        Mahasiswa::updateOrCreate(
+            ['calon_mahasiswa_id' => $cama->id],
+            [
+                'nim' => $nim,
+                'tahun_masuk_id' => $tahunAkademik?->id ?? $cama->tahun_akademik_id,
+                'status_akademik' => $statusAkademik,
+                'tanggal_lulus' => $tanggalLulus,
+                'simak_synced_at' => now(),
+            ],
+        );
+
+        return 'created';
+    }
+
+    /**
+     * @return array{0: DimFakultas, 1: 'created'|'updated'|'skipped'}
+     */
+    private function upsertFakultas(string $nama): array
+    {
+        $clean = trim($nama);
+        $existing = DimFakultas::whereRaw('LOWER(nama_fakultas) = ?', [strtolower($clean)])->first();
+        if ($existing) {
+            return [$existing, 'skipped'];
+        }
+
+        $kode = Str::upper(Str::substr(preg_replace('/[^A-Za-z0-9]/', '', $clean), 0, 10)) ?: 'FAK';
+        if (DimFakultas::where('kode_fakultas', $kode)->exists()) {
+            $kode .= '-' . random_int(10, 99);
+        }
+
+        $created = DimFakultas::create([
+            'nama_fakultas' => $clean,
+            'kode_fakultas' => $kode,
+            'status_terkini' => true,
+        ]);
+
+        return [$created, 'created'];
+    }
+
+    /**
+     * @return array{0: DimProgramStudi, 1: 'created'|'updated'|'skipped'}
+     */
+    private function upsertProdi(string $kode, string $nama, ?DimFakultas $fakultas): array
+    {
+        $cleanKode = trim($kode);
+        $cleanNama = trim($nama);
+
+        $existing = null;
+        if ($cleanKode !== '') {
+            $existing = DimProgramStudi::where('kode_prodi', $cleanKode)
+                ->orWhere('kode_dikti', $cleanKode)
+                ->first();
+        }
+        if (! $existing && $cleanNama !== '') {
+            $existing = DimProgramStudi::whereRaw('LOWER(nama_prodi) = ?', [strtolower($cleanNama)])->first();
+        }
+
+        if ($existing) {
+            $updates = [];
+            if ($cleanKode !== '' && blank($existing->kode_prodi)) {
+                $updates['kode_prodi'] = $cleanKode;
+            }
+            if ($fakultas && ! $existing->fakultas_id) {
+                $updates['fakultas_id'] = $fakultas->id;
+            }
+            if (! empty($updates)) {
+                $existing->update($updates);
+
+                return [$existing, 'updated'];
+            }
+
+            return [$existing, 'skipped'];
+        }
+
+        $fakultasId = $fakultas?->id ?? DimFakultas::query()->value('id');
+        if (! $fakultasId) {
+            $fakultasId = $this->upsertFakultas('Umum / SIMAK')[0]->id;
+        }
+
+        $created = DimProgramStudi::create([
+            'fakultas_id' => $fakultasId,
+            'nama_prodi' => $cleanNama !== '' ? $cleanNama : $cleanKode,
+            'kode_prodi' => $cleanKode !== '' ? $cleanKode : Str::upper(Str::substr(Str::slug($cleanNama, ''), 0, 10)),
+            'jenjang' => $this->guessJenjang($cleanNama),
+            'status_terkini' => true,
+        ]);
+
+        return [$created, 'created'];
+    }
+
+    private function resolveTahunAkademik(string $tahunRaw): ?DimTahunAkademik
+    {
+        $digits = preg_replace('/\D/', '', $tahunRaw);
+        if ($digits === '' || strlen($digits) < 4) {
+            return null;
+        }
+
+        $kode = strlen($digits) === 4 ? (int) ($digits . '1') : (int) substr($digits, 0, 5);
+        $tahun4 = substr((string) $kode, 0, 4);
+        $smt = substr((string) $kode, 4, 1) === '2' ? 'Genap' : 'Ganjil';
+
+        return DimTahunAkademik::firstOrCreate(
+            ['tahun' => $kode],
+            ['keterangan' => "Tahun Akademik {$tahun4} {$smt} (SIMAK)"],
+        );
+    }
+
+    private function mapStatusAkademik(string $kode, string $label, mixed $tanggalLulus): string
+    {
+        $k = strtoupper(trim($kode));
+        $l = strtolower(trim($label));
+
+        if ($k === 'L' || str_contains($l, 'lulus') || str_contains($l, 'alumni') || filled($tanggalLulus)) {
+            return 'Lulus';
+        }
+        if ($k === 'D' || str_contains($l, 'drop') || $l === 'do') {
+            return 'Drop Out';
+        }
+        if ($k === 'K' || str_contains($l, 'undur') || str_contains($l, 'keluar')) {
+            return 'Mengundurkan Diri';
+        }
+        if ($k === 'M' || str_contains($l, 'meninggal')) {
+            return 'Meninggal';
+        }
+        if ($k === 'C' || $k === 'N' || str_contains($l, 'cuti') || str_contains($l, 'stop') || str_contains($l, 'non')) {
+            return 'Stop Out';
+        }
+
+        return 'Aktif';
+    }
+
+    private function guessJenjang(string $namaProdi): string
+    {
+        $upper = strtoupper($namaProdi);
+        if (str_contains($upper, 'S3') || str_contains($upper, 'DOKTOR')) {
+            return 'S3';
+        }
+        if (str_contains($upper, 'S2') || str_contains($upper, 'MAGISTER')) {
+            return 'S2';
+        }
+        if (str_contains($upper, 'D3') || str_contains($upper, 'DIPLOMA')) {
+            return 'D3';
+        }
+        if (str_contains($upper, 'PROFESI') || str_contains($upper, 'PPG')) {
+            return 'Profesi';
+        }
+
+        return 'S1';
+    }
+
+    private function parseDate(mixed $value): ?string
+    {
+        if (! filled($value)) {
+            return null;
+        }
+        $str = trim((string) $value);
+        if ($str === '' || str_starts_with($str, '0000-00-00')) {
+            return null;
+        }
+        try {
+            return Carbon::parse($str)->format('Y-m-d');
+        } catch (Throwable) {
+            return null;
+        }
+    }
+
+    private function startLog(
+        string $jenis,
+        string $trigger,
+        ?int $userId,
+        ?string $tahunId,
+        ?string $prodi,
+    ): SimakSyncLog {
+        return SimakSyncLog::create([
+            'jenis' => $jenis,
+            'trigger' => $trigger,
+            'user_id' => $userId,
+            'status' => 'running',
+            'filter_tahun' => filled($tahunId) ? trim($tahunId) : null,
+            'filter_prodi' => filled($prodi) ? trim($prodi) : null,
+            'started_at' => now(),
+        ]);
+    }
+
+    /**
+     * @param  array{total: int, created: int, updated: int, skipped: int, failed: int}  $stats
+     * @param  list<string>  $errors
+     */
+    private function finishLog(
+        SimakSyncLog $log,
+        string $status,
+        array $stats,
+        string $ringkasan,
+        array $errors = [],
+    ): SimakSyncLog {
+        $log->update([
+            'status' => $status,
+            'total_diproses' => $stats['total'],
+            'created_count' => $stats['created'],
+            'updated_count' => $stats['updated'],
+            'skipped_count' => $stats['skipped'],
+            'failed_count' => $stats['failed'],
+            'ringkasan' => $ringkasan,
+            'detail_errors' => ! empty($errors) ? $errors : null,
+            'finished_at' => now(),
+        ]);
+
+        return $log->fresh();
+    }
+}

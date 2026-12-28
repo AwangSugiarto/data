@@ -51,6 +51,7 @@ Route::middleware(['auth', 'can:manage_roles_permissions'])->prefix('pengaturan'
     Route::get('pengguna', \App\Livewire\Pengaturan\UserIndex::class)->name('users');
     Route::get('roles', \App\Livewire\Pengaturan\RoleIndex::class)->name('roles');
     Route::get('permissions', \App\Livewire\Pengaturan\PermissionIndex::class)->name('permissions');
+    Route::get('simak-sync', \App\Livewire\Pengaturan\SimakSyncIndex::class)->name('simak-sync');
 });
 
 // ─── Manajemen PMB ────────────────────────────────────────────────────────────

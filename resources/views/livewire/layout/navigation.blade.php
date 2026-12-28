@@ -136,6 +136,8 @@ new class extends Component
                             <a href="{{ route('pengaturan.users') }}" class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-50">👤 Manajemen Pengguna</a>
                             <a href="{{ route('pengaturan.roles') }}" class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-50">🛡️ Manajemen Role (Akses)</a>
                             <a href="{{ route('pengaturan.permissions') }}" class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-50">🔑 Master Permissions</a>
+                            <div class="border-t border-gray-100 my-1"></div>
+                            <a href="{{ route('pengaturan.simak-sync') }}" class="block px-4 py-2 text-sm text-indigo-700 hover:bg-indigo-50 font-medium">🔗 Integrasi API SIMAK</a>
                         </div>
                     </div>
                     @endcan
@@ -258,6 +260,7 @@ new class extends Component
                     <x-responsive-nav-link :href="route('pengaturan.users')">👤 Manajemen Pengguna</x-responsive-nav-link>
                     <x-responsive-nav-link :href="route('pengaturan.roles')">🛡️ Manajemen Role (Akses)</x-responsive-nav-link>
                     <x-responsive-nav-link :href="route('pengaturan.permissions')">🔑 Master Permissions</x-responsive-nav-link>
+                    <x-responsive-nav-link :href="route('pengaturan.simak-sync')" class="text-indigo-700">🔗 Integrasi API SIMAK</x-responsive-nav-link>
                 </div>
             </div>
             @endcan
