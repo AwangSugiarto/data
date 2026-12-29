@@ -113,8 +113,16 @@ class SimakClient
         $cleanProdi = filled($prodi) ? trim($prodi) : null;
 
         $query = ['page' => max(1, $page)];
+        $usedFourDigit = false;
         if ($cleanTahun !== null) {
-            $query['TahunID'] = $cleanTahun;
+            // Di SIMAK V2 UIN RF, GET /mahasiswa memakai TahunID 4 digit untuk angkatan reguler/ganjil (2026, 2021, dst.),
+            // sedangkan semester genap (mis. 20252) tetap 5 digit.
+            if (strlen($cleanTahun) === 5 && ctype_digit($cleanTahun) && str_ends_with($cleanTahun, '1')) {
+                $query['TahunID'] = substr($cleanTahun, 0, 4);
+                $usedFourDigit = true;
+            } else {
+                $query['TahunID'] = $cleanTahun;
+            }
         }
         if ($cleanProdi !== null) {
             $query['prodi'] = $cleanProdi;
@@ -138,7 +146,7 @@ class SimakClient
         $pagination = $response->json('meta.pagination') ?? [];
 
         if (empty($data) && $cleanTahun !== null && strlen($cleanTahun) === 5 && ctype_digit($cleanTahun)) {
-            $query['TahunID'] = substr($cleanTahun, 0, 4);
+            $query['TahunID'] = $usedFourDigit ? $cleanTahun : substr($cleanTahun, 0, 4);
             try {
                 $retry = $this->request()->get($endpoint, $query);
                 if ($retry->successful()) {
