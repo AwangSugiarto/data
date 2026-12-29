@@ -254,9 +254,16 @@ class SimakIntegrationTest extends TestCase
 
     public function test_landing_page_renders_with_real_statistics(): void
     {
-        // Hit twice to verify both cold cache and cached-hit rendering
-        $this->get('/')->assertStatus(200)->assertSee('Transparansi Data Akademik');
-        $response = $this->get('/');
+        // Public welcome page is restored
+        $this->get('/')->assertStatus(200)->assertSee('Pusat Informasi');
+
+        // /beranda requires authentication
+        $this->get('/beranda')->assertRedirect('/login');
+
+        // Authenticated user gets the JDIH-style portal (both cold and cached hit)
+        $user = \App\Models\User::first() ?? \App\Models\User::factory()->create();
+        $this->actingAs($user)->get('/beranda')->assertStatus(200)->assertSee('Transparansi Data Akademik');
+        $response = $this->actingAs($user)->get('/beranda');
 
         $response->assertStatus(200);
         $response->assertSee('Transparansi Data Akademik');

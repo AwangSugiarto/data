@@ -110,6 +110,6 @@ class LandingController extends Controller
             return compact('stats', 'fakultasCards', 'tahunChart', 'statusChart', 'statusSummary', 'latestSyncs', 'lastSyncAt');
         });
 
-        return view('welcome', $data);
+        return view('portal', $data);
     }
 }

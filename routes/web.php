@@ -2,7 +2,11 @@
 
 use Illuminate\Support\Facades\Route;
 
-Route::get('/', [\App\Http\Controllers\LandingController::class, 'index'])->name('home');
+Route::view('/', 'welcome')->name('home');
+
+Route::get('beranda', [\App\Http\Controllers\LandingController::class, 'index'])
+    ->middleware(['auth', 'verified'])
+    ->name('beranda');
 
 Route::get('dashboard', \App\Livewire\Dashboard::class)
     ->middleware(['auth', 'verified'])
