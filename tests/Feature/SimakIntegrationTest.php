@@ -251,4 +251,14 @@ class SimakIntegrationTest extends TestCase
             && $req['nim'] === '2901010099'
             && $req['nama_lengkap'] === 'Ahmad Fauzi Test');
     }
+
+    public function test_landing_page_renders_with_real_statistics(): void
+    {
+        $response = $this->get('/');
+
+        $response->assertStatus(200);
+        $response->assertSee('Transparansi Data Akademik');
+        $response->assertSee('Infografis');
+        $response->assertSee('Sebaran');
+    }
 }
