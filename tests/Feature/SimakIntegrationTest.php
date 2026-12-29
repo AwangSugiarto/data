@@ -254,6 +254,8 @@ class SimakIntegrationTest extends TestCase
 
     public function test_landing_page_renders_with_real_statistics(): void
     {
+        // Hit twice to verify both cold cache and cached-hit rendering
+        $this->get('/')->assertStatus(200)->assertSee('Transparansi Data Akademik');
         $response = $this->get('/');
 
         $response->assertStatus(200);

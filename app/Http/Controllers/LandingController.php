@@ -15,7 +15,7 @@ class LandingController extends Controller
 {
     public function index(): View
     {
-        $data = Cache::remember('landing_page_stats_v1', 300, function (): array {
+        $data = Cache::remember('landing_page_stats_v2', 300, function (): array {
             $stats = [
                 'total_mahasiswa' => Mahasiswa::count(),
                 'total_cama' => CalonMahasiswa::count(),
@@ -86,12 +86,26 @@ class LandingController extends Controller
                     ->sum('total'),
             ];
 
-            $latestSyncs = SimakSyncLog::where('status', 'success')
+            $latestSyncModels = SimakSyncLog::where('status', 'success')
                 ->latest('id')
                 ->limit(5)
                 ->get();
 
-            $lastSyncAt = $latestSyncs->first()?->finished_at;
+            $latestSyncs = $latestSyncModels
+                ->map(fn (SimakSyncLog $s): array => [
+                    'jenis_label' => $s->jenis_label,
+                    'filter_tahun' => $s->filter_tahun,
+                    'ringkasan' => $s->ringkasan,
+                    'total_diproses' => (int) $s->total_diproses,
+                    'waktu' => ($s->finished_at ?? $s->created_at)?->format('d M Y · H:i') . ' WIB',
+                ])
+                ->values()
+                ->all();
+
+            $lastSyncAt = $latestSyncModels->first()?->finished_at?->format('d M Y · H:i') . ' WIB';
+            if ($latestSyncModels->isEmpty() || ! $latestSyncModels->first()?->finished_at) {
+                $lastSyncAt = null;
+            }
 
             return compact('stats', 'fakultasCards', 'tahunChart', 'statusChart', 'statusSummary', 'latestSyncs', 'lastSyncAt');
         });

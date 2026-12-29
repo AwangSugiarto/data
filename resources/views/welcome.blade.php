@@ -194,7 +194,7 @@
                                     <span class="text-[11px] font-bold uppercase tracking-[0.22em] text-[#8ED3F4]">Live Sync SIMAK V2</span>
                                 </div>
                                 <span class="text-[10px] font-bold uppercase tracking-widest px-3 py-1 rounded-full bg-white/10 border border-white/15 text-slate-200">
-                                    {{ $lastSyncAt ? $lastSyncAt->format('d M Y · H:i') . ' WIB' : 'Real-Time' }}
+                                    {{ $lastSyncAt ?: 'Real-Time' }}
                                 </span>
                             </div>
 
@@ -476,16 +476,16 @@
                                     <div class="flex flex-wrap items-center gap-2.5 mb-1.5">
                                         <span class="text-[9px] font-black uppercase tracking-widest px-2.5 py-0.5 rounded-md border"
                                               style="color: {{ $brandColor }}; border-color: {{ $brandColor }}40; background-color: {{ $brandColor }}12;">
-                                            {{ $sync->jenis_label }}
+                                            {{ $sync['jenis_label'] }}
                                         </span>
-                                        @if($sync->filter_tahun)
+                                        @if(!empty($sync['filter_tahun']))
                                             <span class="text-[10px] font-bold text-slate-400 uppercase tracking-widest">
-                                                TAHUN {{ $sync->filter_tahun }}
+                                                TAHUN {{ $sync['filter_tahun'] }}
                                             </span>
                                         @endif
                                     </div>
                                     <h4 class="text-sm sm:text-base font-medium text-slate-700 dark:text-slate-200 leading-relaxed">
-                                        {{ $sync->ringkasan }}
+                                        {{ $sync['ringkasan'] }}
                                     </h4>
                                 </div>
                             </div>
@@ -494,12 +494,12 @@
                                 <div class="text-left lg:text-right">
                                     <p class="text-[9px] font-bold text-slate-400 uppercase tracking-[0.2em] mb-0.5">Diperbarui</p>
                                     <p class="text-xs font-bold text-slate-600 dark:text-slate-300 tabular-nums whitespace-nowrap">
-                                        {{ ($sync->finished_at ?? $sync->created_at)->format('d M Y · H:i') }} WIB
+                                        {{ $sync['waktu'] }}
                                     </p>
                                 </div>
                                 <span class="inline-flex items-center gap-1.5 text-[10px] font-black uppercase tracking-[0.18em] text-white py-2.5 px-5 rounded-xl shadow"
                                       style="background-color: {{ $brandColor }};">
-                                    {{ number_format($sync->total_diproses, 0, ',', '.') }} Data
+                                    {{ number_format($sync['total_diproses'], 0, ',', '.') }} Data
                                 </span>
                             </div>
                         </div>
