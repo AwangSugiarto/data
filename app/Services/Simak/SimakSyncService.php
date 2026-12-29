@@ -343,7 +343,7 @@ class SimakSyncService
                 ->whereNotNull('nim')
                 ->where('nim', '!=', '')
                 ->whereNull('simak_pushed_at')
-                ->whereHas('calonMahasiswa');
+                ->whereHas('calonMahasiswa', fn ($q) => $q->where('nomor_pendaftaran', 'not like', 'SIMAK-%'));
 
             if (filled($tahunId)) {
                 $query->where(function ($q) use ($tahunId) {
@@ -486,6 +486,7 @@ class SimakSyncService
                 'status_akademik' => $statusAkademik,
                 'tanggal_lulus' => $tanggalLulus ?? $existing->tanggal_lulus,
                 'simak_synced_at' => now(),
+                'simak_pushed_at' => $existing->simak_pushed_at ?? now(),
             ]);
 
             if ($existing->calonMahasiswa) {
@@ -528,6 +529,7 @@ class SimakSyncService
                 'status_akademik' => $statusAkademik,
                 'tanggal_lulus' => $tanggalLulus,
                 'simak_synced_at' => now(),
+                'simak_pushed_at' => now(),
             ],
         );
 

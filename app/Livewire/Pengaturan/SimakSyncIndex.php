@@ -106,7 +106,11 @@ class SimakSyncIndex extends Component
             'prodiList' => DimProgramStudi::orderBy('nama_prodi')->get(['id', 'kode_prodi', 'nama_prodi']),
             'totalSyncedMhs' => Mahasiswa::whereNotNull('simak_synced_at')->count(),
             'totalPushedMaba' => Mahasiswa::whereNotNull('simak_pushed_at')->count(),
-            'pendingPushMaba' => Mahasiswa::whereNotNull('nim')->where('nim', '!=', '')->whereNull('simak_pushed_at')->count(),
+            'pendingPushMaba' => Mahasiswa::whereNotNull('nim')
+                ->where('nim', '!=', '')
+                ->whereNull('simak_pushed_at')
+                ->whereHas('calonMahasiswa', fn ($q) => $q->where('nomor_pendaftaran', 'not like', 'SIMAK-%'))
+                ->count(),
             'lastLog' => SimakSyncLog::latest('id')->first(),
             'logs' => $logs,
             'selectedLog' => $selectedLog,

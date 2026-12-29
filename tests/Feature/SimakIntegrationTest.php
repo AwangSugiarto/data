@@ -110,6 +110,7 @@ class SimakIntegrationTest extends TestCase
         $this->assertEquals(1, $log->created_count);
         $this->assertDatabaseHas('dim_tahun_akademik', ['tahun' => 20061]);
         $this->assertDatabaseHas('mahasiswas', ['nim' => '0617001']);
+        $this->assertNotNull(Mahasiswa::where('nim', '0617001')->first()->simak_pushed_at);
     }
 
     public function test_sync_pembayaran_pmb_registers_paid_calon_mahasiswa(): void
