@@ -198,6 +198,32 @@ class SimakClient
     }
 
     /**
+     * GET /prodi — daftar resmi Program Studi dan Fakultas dari SIMAK V2.
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function fetchProdi(): array
+    {
+        $endpoint = $this->endpoint('prodi_endpoint', '/prodi');
+
+        try {
+            $response = $this->request()
+                ->retry(self::RETRY_DELAYS_MS, 0, fn (Throwable $e) => $this->isRetryable($e), throw: false)
+                ->get($endpoint);
+        } catch (ConnectionException $e) {
+            throw SimakException::koneksiGagal('mengambil data prodi & fakultas', $e->getMessage());
+        }
+
+        if (! $response->successful()) {
+            throw SimakException::fromResponse($response, 'mengambil data prodi & fakultas');
+        }
+
+        $data = $response->json('data');
+
+        return is_array($data) ? array_values($data) : [];
+    }
+
+    /**
      * GET /kurikulum untuk memperkaya referensi Program Studi.
      *
      * @return list<array<string, mixed>>

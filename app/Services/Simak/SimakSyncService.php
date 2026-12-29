@@ -64,29 +64,30 @@ class SimakSyncService
                 }
             }
 
-            // Tarik Fakultas & Prodi dari GET /mahasiswa
+            // Tarik Fakultas & Prodi dari endpoint resmi GET /prodi
             $seenFakultas = [];
             $seenProdi = [];
-            $page = 1;
+            $prodiRows = [];
 
-            while ($page <= $maxPages) {
-                $result = $this->client->fetchMahasiswaPage($page, $tahunId, $prodi);
-                $rows = $result['data'];
-                if (empty($rows)) {
-                    break;
-                }
+            try {
+                $prodiRows = $this->client->fetchProdi();
+            } catch (Throwable $e) {
+                $errors[] = 'GET /prodi: ' . $e->getMessage();
+            }
 
-                foreach ($rows as $row) {
-                    $fakultasNama = trim((string) ($row['Fakultas'] ?? $row['NamaFakultas'] ?? ''));
-                    $prodiKode = trim((string) ($row['ProdiID'] ?? $row['KodeProdi'] ?? ''));
-                    $prodiNama = trim((string) ($row['Prodi'] ?? $row['NamaProdi'] ?? ''));
+            if (! empty($prodiRows)) {
+                foreach ($prodiRows as $row) {
+                    $fakultasNama = trim((string) ($row['NamaFakultas'] ?? $row['Fakultas'] ?? ''));
+                    $fakultasKode = trim((string) ($row['KodeFakultas'] ?? ''));
+                    $prodiKode = trim((string) ($row['KodeProdi'] ?? $row['ProdiID'] ?? ''));
+                    $prodiNama = trim((string) ($row['NamaProdi'] ?? $row['Prodi'] ?? ''));
 
                     $fakultas = null;
                     if ($fakultasNama !== '') {
-                        $fKey = strtolower($fakultasNama);
+                        $fKey = strtolower($this->normalizeFakultasName($fakultasNama));
                         if (! isset($seenFakultas[$fKey])) {
                             $stats['total']++;
-                            [$fakultas, $action] = $this->upsertFakultas($fakultasNama);
+                            [$fakultas, $action] = $this->upsertFakultas($fakultasNama, $fakultasKode);
                             $seenFakultas[$fKey] = $fakultas;
                             $stats[$action]++;
                         } else {
@@ -104,16 +105,55 @@ class SimakSyncService
                         }
                     }
                 }
+            } else {
+                // Fallback ke GET /mahasiswa jika /prodi tidak tersedia
+                $page = 1;
+                while ($page <= $maxPages) {
+                    $result = $this->client->fetchMahasiswaPage($page, $tahunId, $prodi);
+                    $rows = $result['data'];
+                    if (empty($rows)) {
+                        break;
+                    }
 
-                $pagination = $result['pagination'];
-                $lastPage = (int) ($pagination['last_page'] ?? $pagination['total_pages'] ?? 0);
-                if ($lastPage > 0 && $page >= $lastPage) {
-                    break;
+                    foreach ($rows as $row) {
+                        $fakultasNama = trim((string) ($row['Fakultas'] ?? $row['NamaFakultas'] ?? ''));
+                        $prodiKode = trim((string) ($row['ProdiID'] ?? $row['KodeProdi'] ?? ''));
+                        $prodiNama = trim((string) ($row['Prodi'] ?? $row['NamaProdi'] ?? ''));
+
+                        $fakultas = null;
+                        if ($fakultasNama !== '') {
+                            $fKey = strtolower($this->normalizeFakultasName($fakultasNama));
+                            if (! isset($seenFakultas[$fKey])) {
+                                $stats['total']++;
+                                [$fakultas, $action] = $this->upsertFakultas($fakultasNama);
+                                $seenFakultas[$fKey] = $fakultas;
+                                $stats[$action]++;
+                            } else {
+                                $fakultas = $seenFakultas[$fKey];
+                            }
+                        }
+
+                        if ($prodiNama !== '' || $prodiKode !== '') {
+                            $pKey = strtolower($prodiKode . '|' . $prodiNama);
+                            if (! isset($seenProdi[$pKey])) {
+                                $stats['total']++;
+                                [$prodiModel, $action] = $this->upsertProdi($prodiKode, $prodiNama, $fakultas);
+                                $seenProdi[$pKey] = $prodiModel;
+                                $stats[$action]++;
+                            }
+                        }
+                    }
+
+                    $pagination = $result['pagination'];
+                    $lastPage = (int) ($pagination['last_page'] ?? $pagination['total_pages'] ?? 0);
+                    if ($lastPage > 0 && $page >= $lastPage) {
+                        break;
+                    }
+                    if (count($rows) < 50 && $lastPage === 0) {
+                        break;
+                    }
+                    $page++;
                 }
-                if (count($rows) < 50 && $lastPage === 0) {
-                    break;
-                }
-                $page++;
             }
 
             // Tambahan dari GET /kurikulum (opsional, jika endpoint tersedia)
@@ -537,23 +577,55 @@ class SimakSyncService
     }
 
     /**
+     * Hilangkan awalan "Fakultas " agar cocok dengan master lokal (mis. "Syariah dan Hukum").
+     */
+    private function normalizeFakultasName(string $nama): string
+    {
+        return trim((string) preg_replace('/^fakultas\s+/i', '', trim($nama)));
+    }
+
+    /**
+     * Hilangkan awalan jenjang (S1/S2/S3/D3/Profesi) saat mencocokkan nama prodi.
+     */
+    private function normalizeProdiName(string $nama): string
+    {
+        return trim((string) preg_replace('/^(s1|s2|s3|d3|d4|profesi)\s+/i', '', trim($nama)));
+    }
+
+    /**
      * @return array{0: DimFakultas, 1: 'created'|'updated'|'skipped'}
      */
-    private function upsertFakultas(string $nama): array
+    private function upsertFakultas(string $nama, ?string $kodeSimak = null): array
     {
         $clean = trim($nama);
-        $existing = DimFakultas::whereRaw('LOWER(nama_fakultas) = ?', [strtolower($clean)])->first();
+        $stripped = $this->normalizeFakultasName($clean);
+
+        $existing = DimFakultas::whereRaw('LOWER(nama_fakultas) = ?', [strtolower($clean)])
+            ->orWhereRaw('LOWER(nama_fakultas) = ?', [strtolower($stripped)])
+            ->orWhereRaw('LOWER(nama_fakultas) = ?', [strtolower('Fakultas ' . $stripped)])
+            ->first();
+
         if ($existing) {
             return [$existing, 'skipped'];
         }
 
-        $kode = Str::upper(Str::substr(preg_replace('/[^A-Za-z0-9]/', '', $clean), 0, 10)) ?: 'FAK';
+        $words = preg_split('/\s+/', $stripped) ?: [];
+        $initials = '';
+        foreach ($words as $w) {
+            if ($w !== '' && ! in_array(strtolower($w), ['dan', 'di', 'of'], true)) {
+                $initials .= strtoupper($w[0]);
+            }
+        }
+        $kode = 'F' . $initials;
+        if (strlen($kode) < 2) {
+            $kode = filled($kodeSimak) ? 'FAK-' . $kodeSimak : 'FAK';
+        }
         if (DimFakultas::where('kode_fakultas', $kode)->exists()) {
-            $kode .= '-' . random_int(10, 99);
+            $kode .= '-' . ($kodeSimak ?: random_int(10, 99));
         }
 
         $created = DimFakultas::create([
-            'nama_fakultas' => $clean,
+            'nama_fakultas' => $stripped !== '' ? $stripped : $clean,
             'kode_fakultas' => $kode,
             'status_terkini' => true,
         ]);
@@ -568,6 +640,8 @@ class SimakSyncService
     {
         $cleanKode = trim($kode);
         $cleanNama = trim($nama);
+        $strippedNama = $this->normalizeProdiName($cleanNama);
+        $jenjang = $this->guessJenjang($cleanNama);
 
         $existing = null;
         if ($cleanKode !== '') {
@@ -576,13 +650,21 @@ class SimakSyncService
                 ->first();
         }
         if (! $existing && $cleanNama !== '') {
-            $existing = DimProgramStudi::whereRaw('LOWER(nama_prodi) = ?', [strtolower($cleanNama)])->first();
+            $existing = DimProgramStudi::whereRaw('LOWER(nama_prodi) = ?', [strtolower($cleanNama)])
+                ->orWhere(function ($q) use ($strippedNama, $jenjang) {
+                    $q->whereRaw('LOWER(nama_prodi) = ?', [strtolower($strippedNama)])
+                        ->where('jenjang', $jenjang);
+                })
+                ->first();
         }
 
         if ($existing) {
             $updates = [];
             if ($cleanKode !== '' && blank($existing->kode_prodi)) {
                 $updates['kode_prodi'] = $cleanKode;
+            }
+            if ($cleanKode !== '' && blank($existing->kode_dikti) && ctype_digit($cleanKode)) {
+                $updates['kode_dikti'] = $cleanKode;
             }
             if ($fakultas && ! $existing->fakultas_id) {
                 $updates['fakultas_id'] = $fakultas->id;
@@ -603,9 +685,10 @@ class SimakSyncService
 
         $created = DimProgramStudi::create([
             'fakultas_id' => $fakultasId,
-            'nama_prodi' => $cleanNama !== '' ? $cleanNama : $cleanKode,
+            'nama_prodi' => $strippedNama !== '' ? $strippedNama : ($cleanNama !== '' ? $cleanNama : $cleanKode),
             'kode_prodi' => $cleanKode !== '' ? $cleanKode : Str::upper(Str::substr(Str::slug($cleanNama, ''), 0, 10)),
-            'jenjang' => $this->guessJenjang($cleanNama),
+            'kode_dikti' => ctype_digit($cleanKode) ? $cleanKode : null,
+            'jenjang' => $jenjang,
             'status_terkini' => true,
         ]);
 

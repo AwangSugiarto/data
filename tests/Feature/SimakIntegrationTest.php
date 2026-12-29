@@ -64,6 +64,16 @@ class SimakIntegrationTest extends TestCase
                 ],
                 'meta' => ['pagination' => ['current_page' => 1, 'last_page' => 1, 'total' => 1]],
             ], 200),
+            'adminsimak.radenfatah.ac.id/api/v1/prodi*' => Http::response([
+                'data' => [
+                    [
+                        'KodeProdi' => 'SMKTI',
+                        'NamaProdi' => 'S1 Sistem Informasi SIMAK Test',
+                        'KodeFakultas' => '8',
+                        'NamaFakultas' => 'Fakultas Sains SIMAK Test',
+                    ],
+                ],
+            ], 200),
             'adminsimak.radenfatah.ac.id/api/v1/kurikulum*' => Http::response([
                 'data' => [],
             ], 200),
@@ -73,7 +83,7 @@ class SimakIntegrationTest extends TestCase
 
         $masterLog = $sync->syncMaster('20251', null, 5, 'manual');
         $this->assertEquals('success', $masterLog->status);
-        $this->assertDatabaseHas('dim_fakultas', ['nama_fakultas' => 'Fakultas Sains SIMAK Test']);
+        $this->assertDatabaseHas('dim_fakultas', ['nama_fakultas' => 'Sains SIMAK Test']);
         $this->assertDatabaseHas('dim_program_studi', ['kode_prodi' => 'SMKTI']);
 
         $mhsLog = $sync->syncMahasiswa('20251', null, 5, 'manual');

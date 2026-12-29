@@ -41,6 +41,7 @@ return [
         'mahasiswa_endpoint' => env('SIMAK_MAHASISWA_ENDPOINT', '/mahasiswa'),
         'mahasiswa_baru_endpoint' => env('SIMAK_MAHASISWA_BARU_ENDPOINT', '/mahasiswa-baru'),
         'payment_status_endpoint' => env('SIMAK_PAYMENT_STATUS_ENDPOINT', '/payment-status'),
+        'prodi_endpoint' => env('SIMAK_PRODI_ENDPOINT', '/prodi'),
         'kurikulum_endpoint' => env('SIMAK_KURIKULUM_ENDPOINT', '/kurikulum'),
         'bill_code' => env('SIMAK_BILL_CODE', '99'),
         'bill_code_ukt' => env('SIMAK_BILL_CODE_UKT', '98'),
