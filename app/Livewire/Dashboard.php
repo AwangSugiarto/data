@@ -17,6 +17,8 @@ use App\Models\FactPendaftarIndividu;
 use App\Models\FactRegistrasi;
 use App\Models\PmbDayaTampung;
 use App\Models\PmbPeminatAgregat;
+use App\Models\SimakRekapMahasiswa;
+use App\Services\Simak\SimakClient;
 use Illuminate\Support\Facades\DB;
 use Livewire\Component;
 
@@ -24,9 +26,14 @@ class Dashboard extends Component
 {
     // Filter global
     public int|string|null $tahunId   = '';
+    public string          $filterTahun4 = '';   // 4-digit tahun, mis. '2026', '2025'
+    public string          $filterSemester = ''; // '' = Semua Semester, '1' = Ganjil, '2' = Genap
     public int|string|null $fakultasId = '';
     public int|string|null $prodiId    = '';
     public string|null     $jalurId    = '';
+    public string          $filterWilayahStatus = 'aktif'; // 'aktif' | 'pendaftar' | 'lulus'
+    public string          $activeTab = 'overview';
+    public bool            $loadUktProdi = false;
 
     // Filter Khusus Top Sekolah
     public string $searchSekolah = '';
@@ -39,6 +46,113 @@ class Dashboard extends Component
     public array $mahasiswaList = [];
     public bool $showRekapModal = false;
     public bool $showMahasiswaModal = false;
+
+    /** @var array<string, array<string, mixed>|null> */
+    private array $simakRekapMemo = [];
+
+    /**
+     * Pecah pilihan filter tahunId (bisa ID DimTahunAkademik tunggal untuk semester 5 digit,
+     * atau 'y:2025' untuk Tahun Masehi gabungan 20251+20252) menjadi metadata lengkap.
+     *
+     * @return array{is_masehi: bool, year4: string, tahun_kode: string, ids: list<int>, is_genap: bool, label: string}
+     */
+    private function resolveTahunFilter(int|string|null $overrideTahunId = null): array
+    {
+        $val = (string) ($overrideTahunId !== null ? $overrideTahunId : $this->tahunId);
+        if ($val === '') {
+            return ['is_masehi' => false, 'year4' => '', 'tahun_kode' => '', 'ids' => [], 'is_genap' => false, 'label' => 'Semua'];
+        }
+
+        if (str_starts_with($val, 'y:')) {
+            $year4 = substr($val, 2, 4);
+            $rows = DimTahunAkademik::whereRaw('LEFT(CAST(tahun AS CHAR), 4) = ?', [$year4])
+                ->orderByDesc('tahun')
+                ->get(['id', 'tahun']);
+            $latestKode = (string) ($rows->first()?->tahun ?? ($year4 . '1'));
+
+            return [
+                'is_masehi' => true,
+                'year4' => $year4,
+                'tahun_kode' => $latestKode,
+                'ids' => $rows->pluck('id')->map(fn ($id) => (int) $id)->all(),
+                'is_genap' => false,
+                'label' => "Tahun {$year4} ({$year4}1 + {$year4}2)",
+            ];
+        }
+
+        $row = DimTahunAkademik::find((int) $val);
+        $kode = (string) ($row?->tahun ?? '');
+        $year4 = strlen($kode) >= 4 ? substr($kode, 0, 4) : $kode;
+
+        return [
+            'is_masehi' => false,
+            'year4' => $year4,
+            'tahun_kode' => $kode,
+            'ids' => $row ? [(int) $row->id] : [],
+            'is_genap' => strlen($kode) === 5 && str_ends_with($kode, '2'),
+            'label' => $kode !== '' ? $kode : 'Semua',
+        ];
+    }
+
+    /**
+     * Ambil rekap dari GET /rekap-mahasiswa SIMAK V2 (cached 10 menit di SimakClient + memo per request).
+     * Untuk filter semester 5 digit (mis. 20252), mencoba angkatan 5 digit terlebih dahulu, lalu fallback 4 digit jika SIMAK belum mendukung.
+     *
+     * @return array<string, mixed>|null
+     */
+    private function getSimakRekap(int|string|null $tahunId = null): ?array
+    {
+        $meta = $this->resolveTahunFilter($tahunId);
+        $tahunKode = $meta['tahun_kode'];
+        $prodiKode = $this->prodiId ? (string) (DimProgramStudi::find($this->prodiId)?->kode_prodi ?? '') : '';
+        $fakultasKode = (! $prodiKode && $this->fakultasId)
+            ? (string) (DimFakultas::find($this->fakultasId)?->kode_fakultas ?? '')
+            : '';
+
+        $key = ($meta['is_masehi'] ? 'y:' . $meta['year4'] : $tahunKode) . "|{$fakultasKode}|{$prodiKode}";
+        if (array_key_exists($key, $this->simakRekapMemo)) {
+            return $this->simakRekapMemo[$key];
+        }
+
+        $baseFilters = [];
+        if ($tahunKode !== '') {
+            $baseFilters['tahun_akademik'] = $tahunKode;
+        }
+        if ($prodiKode !== '') {
+            $baseFilters['prodi'] = $prodiKode;
+        } elseif ($fakultasKode !== '') {
+            $baseFilters['fakultas'] = $fakultasKode;
+        }
+
+        $client = app(SimakClient::class);
+        $res = null;
+
+        // Jika memilih per-semester 5 digit (mis. 20252 / 20251), coba kirim angkatan 5 digit dulu (future-proof)
+        if (! $meta['is_masehi'] && strlen($tahunKode) === 5 && ctype_digit($tahunKode)) {
+            $res = $client->fetchRekapMahasiswa(array_merge($baseFilters, ['angkatan' => $tahunKode]));
+            if ($res !== null) {
+                $res['_angkatan_exact_5digit'] = true;
+            }
+        }
+
+        // Fallback ke angkatan 4 digit (Tahun Masehi) bila SIMAK belum mendukung angkatan 5 digit atau mode Tahun Masehi
+        if ($res === null) {
+            $filters4 = $baseFilters;
+            if ($meta['year4'] !== '' && ctype_digit($meta['year4'])) {
+                $filters4['angkatan'] = $meta['year4'];
+            }
+            $res = $client->fetchRekapMahasiswa($filters4);
+            if ($res === null && isset($filters4['fakultas'])) {
+                unset($filters4['fakultas']);
+                $res = $client->fetchRekapMahasiswa($filters4);
+            }
+            if ($res !== null) {
+                $res['_angkatan_exact_5digit'] = false;
+            }
+        }
+
+        return $this->simakRekapMemo[$key] = $res;
+    }
 
     public function mount(): void
     {
@@ -55,6 +169,48 @@ class Dashboard extends Component
 
         if ($latest) {
             $this->tahunId = $latest->id;
+            $kodeLatest = (string) $latest->tahun;
+            $this->filterTahun4 = strlen($kodeLatest) >= 4 ? substr($kodeLatest, 0, 4) : $kodeLatest;
+            $this->filterSemester = strlen($kodeLatest) === 5 ? substr($kodeLatest, 4, 1) : '';
+        }
+    }
+
+    public function updatedFilterTahun4(): void
+    {
+        $this->syncTahunIdFromSplitFilters();
+    }
+
+    public function updatedFilterSemester(): void
+    {
+        $this->syncTahunIdFromSplitFilters();
+    }
+
+    private function syncTahunIdFromSplitFilters(): void
+    {
+        $this->loadUktProdi = false;
+        $y4 = trim($this->filterTahun4);
+        $smt = trim($this->filterSemester);
+
+        if ($y4 === '') {
+            $this->tahunId = '';
+
+            return;
+        }
+
+        if ($smt === '') {
+            $this->tahunId = 'y:' . $y4;
+
+            return;
+        }
+
+        $targetKode = (int) ($y4 . $smt);
+        $found = DimTahunAkademik::where('tahun', $targetKode)->first();
+        if ($found) {
+            $this->tahunId = $found->id;
+        } else {
+            // Jika semester tsb belum ada di tabel (mis. 20262), tetap fallback ke gabungan tahun tsb atau null agar tidak error
+            $this->tahunId = 'y:' . $y4;
+            $this->filterSemester = '';
         }
     }
 
@@ -68,11 +224,37 @@ class Dashboard extends Component
         }
     }
 
+    public function updatedTahunId(): void
+    {
+        $this->loadUktProdi = false;
+    }
+
+    public function updatedFakultasId(): void
+    {
+        $this->loadUktProdi = false;
+    }
+
+    public function muatUktPerProdi(): void
+    {
+        $this->activeTab = 'ukt';
+        $this->loadUktProdi = true;
+    }
+
+    public function setWilayahStatus(string $status): void
+    {
+        if (in_array($status, ['pendaftar', 'lulus', 'aktif'], true)) {
+            $this->filterWilayahStatus = $status;
+            $this->selectedProvinsi = null;
+            $this->selectedKabupaten = null;
+        }
+    }
+
     public function resetFilters(): void
     {
         $this->fakultasId = '';
         $this->prodiId = '';
         $this->jalurId = '';
+        $this->filterWilayahStatus = 'aktif';
     }
 
     // ─── KPI Cards ────────────────────────────────────────────────────────────
@@ -84,17 +266,19 @@ class Dashboard extends Component
     private function baseQuery($overrideTahunId = false)
     {
         $tId = $overrideTahunId !== false ? $overrideTahunId : $this->tahunId;
+        $tMeta = $this->resolveTahunFilter($tId);
+        $tIds = $tMeta['ids'];
 
         // Kuota: ambil dari PmbDayaTampung atau FactKuota
         $kuotaPmb = PmbDayaTampung::query()
-            ->when($tId,   fn($q) => $q->where('tahun_akademik_id', $tId))
+            ->when(! empty($tIds), fn($q) => $q->whereIn('tahun_akademik_id', $tIds))
             ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
             ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
             ->when($this->jalurId,   fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
             ->sum('daya_tampung');
 
         $kuotaFact = FactKuota::query()
-            ->when($tId,   fn($q) => $q->where('tahun_akademik_id', $tId))
+            ->when(! empty($tIds), fn($q) => $q->whereIn('tahun_akademik_id', $tIds))
             ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
             ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
             ->when($this->jalurId,   fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
@@ -104,14 +288,14 @@ class Dashboard extends Component
 
         // Pendaftar: Murni diambil dari entri agregat (PmbPeminatAgregat / FactPendaftaran)
         $pendaftarAgregat = PmbPeminatAgregat::query()
-            ->when($tId,   fn($q) => $q->where('tahun_akademik_id', $tId))
+            ->when(! empty($tIds), fn($q) => $q->whereIn('tahun_akademik_id', $tIds))
             ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
             ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
             ->when($this->jalurId,   fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
             ->sum('jumlah_peminat');
 
         $pendaftarFact = FactPendaftaran::query()
-            ->when($tId,   fn($q) => $q->where('tahun_akademik_id', $tId))
+            ->when(! empty($tIds), fn($q) => $q->whereIn('tahun_akademik_id', $tIds))
             ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
             ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
             ->when($this->jalurId,   fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
@@ -120,7 +304,7 @@ class Dashboard extends Component
         $pendaftar = max((int)$pendaftarAgregat, (int)$pendaftarFact);
 
         $lulusFact = FactKelulusan::query()
-            ->when($tId,   fn($q) => $q->where('tahun_akademik_id', $tId))
+            ->when(! empty($tIds), fn($q) => $q->whereIn('tahun_akademik_id', $tIds))
             ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
             ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
             ->when($this->jalurId, fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
@@ -131,16 +315,24 @@ class Dashboard extends Component
                 $q->where('is_lulus', true)
                   ->orWhereHas('mahasiswa');
             })
-            ->when($tId,   fn($q) => $q->where('tahun_akademik_id', $tId))
+            ->when(! empty($tIds), fn($q) => $q->whereIn('tahun_akademik_id', $tIds))
             ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
             ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
             ->when($this->jalurId, fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
             ->count();
 
-        $lulus = max((int)$lulusFact, (int)$lulusCama);
+        $rekapSimak = ! $this->jalurId
+            ? (int) SimakRekapMahasiswa::query()
+                ->when(! empty($tIds), fn($q) => $q->whereIn('tahun_akademik_id', $tIds))
+                ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
+                ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
+                ->sum('jumlah_mahasiswa')
+            : 0;
+
+        $lulus = max((int)$lulusFact, (int)$lulusCama, $rekapSimak);
 
         $regFact = FactRegistrasi::query()
-            ->when($tId,   fn($q) => $q->where('tahun_akademik_id', $tId))
+            ->when(! empty($tIds), fn($q) => $q->whereIn('tahun_akademik_id', $tIds))
             ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
             ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
             ->when($this->jalurId, fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
@@ -148,40 +340,82 @@ class Dashboard extends Component
 
         $regCama = CalonMahasiswa::query()
             ->whereHas('mahasiswa')
-            ->when($tId,   fn($q) => $q->where('tahun_akademik_id', $tId))
+            ->when(! empty($tIds), fn($q) => $q->whereIn('tahun_akademik_id', $tIds))
             ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
             ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
             ->when($this->jalurId, fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
             ->count();
 
-        $registrasi = max((int)$regFact, (int)$regCama);
+        $registrasi = max((int)$regFact, (int)$regCama, $rekapSimak);
+
+        $beasiswaLocal = CalonMahasiswa::query()
+            ->whereHas('mahasiswa')
+            ->whereHas('kelompokUkt', function($q) {
+                $q->where('kelompok', 'like', '%KIP%')->orWhere('kelompok', 'like', '%Beasiswa%');
+            })
+            ->when(! empty($tIds), fn($q) => $q->whereIn('tahun_akademik_id', $tIds))
+            ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
+            ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
+            ->when($this->jalurId, fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
+            ->count();
+
+        $alumniLocal = CalonMahasiswa::query()
+            ->whereHas('mahasiswa', function($q2) {
+                $q2->where('status_akademik', 'Lulus');
+            })
+            ->when(! empty($tIds), fn($q) => $q->whereIn('tahun_akademik_id', $tIds))
+            ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
+            ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
+            ->when($this->jalurId, fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
+            ->count();
+
+        $aktifAngkatan = 0;
+        $isSemesterGenap = $tMeta['is_genap'];
+
+        // Lengkapi dari GET /rekap-mahasiswa SIMAK V2 (jika tidak filter jalur spesifik)
+        if (! $this->jalurId) {
+            $simakRekap = $this->getSimakRekap($tId);
+            if ($simakRekap !== null) {
+                // pendaftar & daya_tampung di /rekap-mahasiswa bersifat tahunan (4 digit),
+                // sehingga hanya dipakai untuk semester Ganjil/Reguler (*1), bukan semester Genap (*2).
+                if (! $isSemesterGenap) {
+                    if ($kuota === 0) {
+                        $kuota = (int) ($simakRekap['daya_tampung']['total'] ?? 0);
+                    }
+                    if ($pendaftar === 0) {
+                        $pendaftar = (int) ($simakRekap['pendaftar']['daftar'] ?? 0);
+                    }
+                    $simakLulus = (int) ($simakRekap['pendaftar']['lulus'] ?? 0);
+                    $simakReg = (int) ($simakRekap['pendaftar']['registrasi'] ?? 0);
+                    if ((int) $lulusFact === 0 && (int) $lulusCama === 0 && $simakLulus > 0) {
+                        $lulus = max($simakLulus, $rekapSimak);
+                    }
+                    if ((int) $regFact === 0 && (int) $regCama === 0 && $simakReg > 0) {
+                        $registrasi = max($simakReg, $rekapSimak);
+                    }
+                }
+                $beasiswaLocal = max($beasiswaLocal, (int) ($simakRekap['beasiswa']['total_penerima'] ?? 0));
+                $statusMasterRows = ! empty($simakRekap['status_angkatan'])
+                    ? $simakRekap['status_angkatan']
+                    : ($simakRekap['status_mahasiswa'] ?? []);
+                $statusCounts = SimakClient::mapRekapStatusCounts($statusMasterRows);
+                $alumniLocal = max($alumniLocal, $statusCounts['lulus']);
+                $aktifAngkatan = (int) ($simakRekap['total_aktif'] ?? $statusCounts['aktif']);
+            }
+        }
+
+        if ($aktifAngkatan === 0) {
+            $aktifAngkatan = $registrasi;
+        }
 
         return [
             'kuota'      => $kuota,
             'pendaftar'  => $pendaftar,
             'lulus'      => $lulus,
             'registrasi' => $registrasi,
-
-            'beasiswa' => CalonMahasiswa::query()
-                ->whereHas('mahasiswa')
-                ->whereHas('kelompokUkt', function($q) {
-                    $q->where('kelompok', 'like', '%KIP%')->orWhere('kelompok', 'like', '%Beasiswa%');
-                })
-                ->when($tId,   fn($q) => $q->where('tahun_akademik_id', $tId))
-                ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
-                ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
-                ->when($this->jalurId, fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
-                ->count(),
-
-            'alumni' => CalonMahasiswa::query()
-                ->whereHas('mahasiswa', function($q2) {
-                    $q2->where('status_akademik', 'Lulus');
-                })
-                ->when($tId,   fn($q) => $q->where('tahun_akademik_id', $tId))
-                ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
-                ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
-                ->when($this->jalurId, fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
-                ->count(),
+            'aktif'      => $aktifAngkatan,
+            'beasiswa'   => $beasiswaLocal,
+            'alumni'     => $alumniLocal,
         ];
     }
 
@@ -189,9 +423,8 @@ class Dashboard extends Component
     private function chartTren(): array
     {
         // Ambil tahun terpilih sebagai batas atas
-        $selectedTahun = $this->tahunId
-            ? DimTahunAkademik::find($this->tahunId)?->tahun
-            : null;
+        $tMetaTren = $this->resolveTahunFilter();
+        $selectedTahun = $tMetaTren['tahun_kode'] !== '' ? (int) $tMetaTren['tahun_kode'] : null;
 
         // 5 tahun akademik terbaru ≤ tahun terpilih, urut ascending untuk tampilan tren
         $tahunList = DimTahunAkademik::query()
@@ -208,53 +441,10 @@ class Dashboard extends Component
 
         foreach ($tahunList as $t) {
             $labels[] = (string) $t->tahun;
-
-            $dAgregat = PmbPeminatAgregat::where('tahun_akademik_id', $t->id)
-                ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
-                ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
-                ->when($this->jalurId,    fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
-                ->sum('jumlah_peminat');
-
-            $dFact = FactPendaftaran::where('tahun_akademik_id', $t->id)
-                ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
-                ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
-                ->when($this->jalurId,    fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
-                ->sum('jumlah_daftar');
-
-            $daftar[] = max((int)$dAgregat, (int)$dFact);
-
-            $lFact = FactKelulusan::where('tahun_akademik_id', $t->id)
-                ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
-                ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
-                ->when($this->jalurId,    fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
-                ->sum('jumlah_lulus');
-
-            $lCama = CalonMahasiswa::where('tahun_akademik_id', $t->id)
-                ->where(function($q) {
-                    $q->where('is_lulus', true)
-                      ->orWhereHas('mahasiswa');
-                })
-                ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
-                ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
-                ->when($this->jalurId,    fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
-                ->count();
-
-            $lulus[] = max((int)$lFact, (int)$lCama);
-
-            $rFact = FactRegistrasi::where('tahun_akademik_id', $t->id)
-                ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
-                ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
-                ->when($this->jalurId,    fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
-                ->sum('jumlah_registrasi');
-
-            $rCama = CalonMahasiswa::where('tahun_akademik_id', $t->id)
-                ->whereHas('mahasiswa')
-                ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
-                ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
-                ->when($this->jalurId,    fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
-                ->count();
-
-            $registrasi[] = max((int)$rFact, (int)$rCama);
+            $kpiTahun = $this->baseQuery($t->id);
+            $daftar[] = (int) $kpiTahun['pendaftar'];
+            $lulus[] = (int) $kpiTahun['lulus'];
+            $registrasi[] = (int) $kpiTahun['registrasi'];
         }
 
         return compact('labels', 'daftar', 'lulus', 'registrasi');
@@ -267,15 +457,18 @@ class Dashboard extends Component
         $labels = [];
         $data   = [];
 
+        $tMetaJalur = $this->resolveTahunFilter();
+        $tIdsJalur = $tMetaJalur['ids'];
+
         foreach ($jalurList as $j) {
             $totalFact = FactPendaftaran::where('jalur_seleksi_id', $j->id)
-                ->when($this->tahunId,    fn($q) => $q->where('tahun_akademik_id', $this->tahunId))
+                ->when(! empty($tIdsJalur), fn($q) => $q->whereIn('tahun_akademik_id', $tIdsJalur))
                 ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
                 ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
                 ->sum('jumlah_daftar');
 
             $totalAgregat = PmbPeminatAgregat::where('jalur_seleksi_id', $j->id)
-                ->when($this->tahunId,    fn($q) => $q->where('tahun_akademik_id', $this->tahunId))
+                ->when(! empty($tIdsJalur), fn($q) => $q->whereIn('tahun_akademik_id', $tIdsJalur))
                 ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
                 ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
                 ->sum('jumlah_peminat');
@@ -285,6 +478,19 @@ class Dashboard extends Component
             if ($total > 0) {
                 $labels[] = $j->nama_jalur;
                 $data[]   = $total;
+            }
+        }
+
+        $isSemesterGenap = $tMetaJalur['is_genap'];
+
+        if (empty($labels) && ! $isSemesterGenap) {
+            $simakRekap = $this->getSimakRekap();
+            foreach ($simakRekap['pendaftar']['per_jalur'] ?? [] as $row) {
+                $val = (int) ($row['daftar'] ?? 0);
+                if ($val > 0) {
+                    $labels[] = (string) ($row['jalur'] ?? 'Lainnya');
+                    $data[] = $val;
+                }
             }
         }
 
@@ -443,14 +649,37 @@ class Dashboard extends Component
     {
         $model = $this->getIndividuWilayahModel();
         $table = (new $model)->getTable();
+        $hasStatusCol = \Illuminate\Support\Facades\Schema::hasColumn($table, 'status');
 
-        $rows = $model::query()
-            ->selectRaw("dim_wilayah.provinsi, count({$table}.id) as total")
-            ->join('dim_wilayah', 'dim_wilayah.id', '=', "{$table}.wilayah_id")
-            ->when($this->tahunId,    fn($q) => $q->where('tahun_akademik_id', $this->tahunId))
-            ->when($this->jalurId,    fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
-            ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
-            ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
+        $applyStatusFilter = function ($query) use ($table, $hasStatusCol) {
+            if ($this->filterWilayahStatus === 'lulus') {
+                if ($hasStatusCol) {
+                    $query->where("{$table}.status", 'Lulus');
+                } else {
+                    $query->where(fn ($q) => $q->where("{$table}.is_lulus", true)->orWhereHas('mahasiswa'));
+                }
+            } elseif ($this->filterWilayahStatus === 'aktif') {
+                if ($hasStatusCol) {
+                    $query->where("{$table}.status", 'Registrasi');
+                } else {
+                    $query->whereHas('mahasiswa', fn ($q) => $q->where('status_akademik', 'Aktif'));
+                }
+            }
+            // 'pendaftar' = seluruh pendaftar
+            return $query;
+        };
+
+        $tMetaWil = $this->resolveTahunFilter();
+        $tIdsWil = $tMetaWil['ids'];
+        $rows = $applyStatusFilter(
+            $model::query()
+                ->selectRaw("dim_wilayah.provinsi, count({$table}.id) as total")
+                ->join('dim_wilayah', 'dim_wilayah.id', '=', "{$table}.wilayah_id")
+                ->when(! empty($tIdsWil), fn($q) => $q->whereIn('tahun_akademik_id', $tIdsWil))
+                ->when($this->jalurId,    fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
+                ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
+                ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
+        )
             ->groupBy('dim_wilayah.provinsi')
             ->get();
 
@@ -459,14 +688,16 @@ class Dashboard extends Component
         })->toArray();
 
         // Top 10 Kabupaten ATAU Semua Kabupaten di Provinsi terpilih
-        $kabQuery = $model::query()
-            ->selectRaw("dim_wilayah.kabupaten_kota, dim_wilayah.provinsi, count({$table}.id) as total")
-            ->join('dim_wilayah', 'dim_wilayah.id', '=', "{$table}.wilayah_id")
-            ->when($this->tahunId,    fn($q) => $q->where('tahun_akademik_id', $this->tahunId))
-            ->when($this->jalurId,    fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
-            ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
-            ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
-            ->when($this->selectedProvinsi, fn($q) => $q->where('dim_wilayah.provinsi', $this->selectedProvinsi))
+        $kabQuery = $applyStatusFilter(
+            $model::query()
+                ->selectRaw("dim_wilayah.kabupaten_kota, dim_wilayah.provinsi, count({$table}.id) as total")
+                ->join('dim_wilayah', 'dim_wilayah.id', '=', "{$table}.wilayah_id")
+                ->when(! empty($tIdsWil), fn($q) => $q->whereIn('tahun_akademik_id', $tIdsWil))
+                ->when($this->jalurId,    fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
+                ->when($this->fakultasId, fn($q) => $q->whereHas('programStudi', fn($q2) => $q2->where('fakultas_id', $this->fakultasId)))
+                ->when($this->prodiId, fn($q) => $q->where('program_studi_id', $this->prodiId))
+                ->when($this->selectedProvinsi, fn($q) => $q->where('dim_wilayah.provinsi', $this->selectedProvinsi))
+        )
             ->groupBy('dim_wilayah.kabupaten_kota', 'dim_wilayah.provinsi')
             ->orderByDesc('total');
 
@@ -481,7 +712,59 @@ class Dashboard extends Component
                 'total' => (int)$row->total
             ])->toArray();
 
-        return compact('mapData', 'topKabupaten');
+        $wilayahSourceNote = null;
+
+        // Prioritaskan GET /rekap-mahasiswa SIMAK V2 untuk filter 'aktif' agar tidak ketutup sisa beberapa baris lokal
+        if ($this->filterWilayahStatus === 'aktif') {
+            $simakRekap = $this->getSimakRekap();
+            $wilayah = is_array($simakRekap['sebaran_wilayah'] ?? null) ? $simakRekap['sebaran_wilayah'] : null;
+            if ($wilayah !== null && ! empty($wilayah['provinsi'])) {
+                $mapData = [];
+                foreach ($wilayah['provinsi'] ?? [] as $p) {
+                    $provName = strtoupper(trim((string) ($p['provinsi'] ?? '')));
+                    $cnt = (int) ($p['jumlah'] ?? 0);
+                    if ($provName !== '' && $cnt > 0) {
+                        $mapData[$provName] = ($mapData[$provName] ?? 0) + $cnt;
+                    }
+                }
+
+                $kabList = collect($wilayah['kabupaten'] ?? [])
+                    ->filter(function ($k) {
+                        if (! $this->selectedProvinsi) {
+                            return true;
+                        }
+
+                        return strtoupper(trim((string) ($k['provinsi'] ?? ''))) === strtoupper($this->selectedProvinsi);
+                    })
+                    ->sortByDesc(fn ($k) => (int) ($k['jumlah'] ?? 0))
+                    ->when(! $this->selectedProvinsi, fn ($c) => $c->take(10))
+                    ->map(fn ($k) => [
+                        'nama' => trim((string) ($k['kabupaten'] ?? '')) . ($this->selectedProvinsi ? '' : ', ' . trim((string) ($k['provinsi'] ?? ''))),
+                        'kabupaten_kota' => trim((string) ($k['kabupaten'] ?? '')),
+                        'total' => (int) ($k['jumlah'] ?? 0),
+                    ])
+                    ->values()
+                    ->all();
+
+                $topKabupaten = $kabList;
+                $tKodeStr = $tMetaWil['tahun_kode'];
+                $angkatan4 = $tMetaWil['year4'];
+                $isExact5 = ! empty($simakRekap['_angkatan_exact_5digit']);
+                $totalAktifWilayah = number_format((int) ($simakRekap['total_aktif'] ?? array_sum($mapData)), 0, ',', '.');
+                if ($tMetaWil['is_masehi']) {
+                    $wilayahSourceNote = "Sumber: API SIMAK V2 — Mahasiswa Aktif Tahun {$angkatan4} ({$angkatan4}1 + {$angkatan4}2: {$totalAktifWilayah} mhs).";
+                } elseif ($isExact5) {
+                    $wilayahSourceNote = "Sumber: API SIMAK V2 — Mahasiswa Aktif khusus Semester {$tKodeStr} ({$totalAktifWilayah} mhs).";
+                } else {
+                    $wilayahSourceNote = "Sumber: API SIMAK V2 — Mahasiswa Aktif Angkatan {$angkatan4} pada TA {$tKodeStr} ({$totalAktifWilayah} mhs; API SIMAK saat ini baru mendukung filter angkatan 4 digit {$angkatan4}, belum memisahkan {$angkatan4}1 & {$angkatan4}2).";
+                }
+            }
+        } elseif (empty($mapData)) {
+            $labelStatus = $this->filterWilayahStatus === 'pendaftar' ? 'Pendaftar' : 'Lulus';
+            $wilayahSourceNote = "Data sebaran wilayah untuk kategori {$labelStatus} belum tersedia (API SIMAK /rekap-mahasiswa saat ini hanya menyediakan sebaran wilayah Mahasiswa Aktif).";
+        }
+
+        return compact('mapData', 'topKabupaten', 'wilayahSourceNote');
     }
 
     // ─── Chart 6: Sebaran UKT ──────────────────────────────────────────────
@@ -533,6 +816,74 @@ class Dashboard extends Component
         }
         $chartPie = compact('labels', 'data');
 
+        $simakUktRingkasan = [];
+        $simakUktPerFakultas = ['kelompoks' => [], 'rows' => []];
+        $simakUktPerProdi = ['kelompoks' => [], 'rows' => []];
+
+        // Prioritaskan GET /rekap-mahasiswa SIMAK V2 saat kategori = aktif (bukan sisa beberapa baris lokal)
+        if ($this->filterWilayahStatus === 'aktif') {
+            $simakRekap = $this->getSimakRekap();
+            $simakUkt = $simakRekap['ukt'] ?? [];
+            if (! empty($simakUkt)) {
+                $sLabels = [];
+                $sData = [];
+                $sumUkt = collect($simakUkt)->sum(fn ($u) => (int) ($u['jumlah'] ?? 0));
+                foreach ($simakUkt as $u) {
+                    $cnt = (int) ($u['jumlah'] ?? 0);
+                    if ($cnt > 0) {
+                        $klp = (int) ($u['kelompok'] ?? 0);
+                        $lbl = ($klp === 0) ? 'Belum Diisi / UKT 0' : 'Kelompok ' . $klp;
+                        $sLabels[] = $lbl;
+                        $sData[] = $cnt;
+                        $simakUktRingkasan[] = [
+                            'kelompok' => $klp,
+                            'label' => $lbl,
+                            'jumlah' => $cnt,
+                            'persen' => $sumUkt > 0 ? round(($cnt / $sumUkt) * 100, 1) : 0,
+                        ];
+                    }
+                }
+                $chartPie = ['labels' => $sLabels, 'data' => $sData];
+                // Kosongkan tabel lokal parsial agar tidak tercampur dengan data lengkap SIMAK
+                $crosstab = [];
+                $perProvinsi = [];
+                $perKabupaten = [];
+                $perProdi = [];
+
+                // Hanya tarik breakdown Per Fakultas & Per Prodi saat tab UKT sedang dibuka
+                // agar ganti tahun di tab lain cukup 1 request (tidak kena rate-limit 60 req/menit SIMAK)
+                if ($this->activeTab === 'ukt') {
+                    $tMetaUkt = $this->resolveTahunFilter();
+                    $tKodeStr = $tMetaUkt['tahun_kode'];
+                    $ang4 = $tMetaUkt['year4'] !== '' ? $tMetaUkt['year4'] : null;
+                    $simakClient = app(SimakClient::class);
+                    $simakUktPerFakultas = $simakClient->fetchRekapUktPerFakultas($tKodeStr ?: null, $ang4);
+
+                    if ($this->fakultasId) {
+                        $prodiMap = DimProgramStudi::where('fakultas_id', $this->fakultasId)
+                            ->where('status_terkini', true)
+                            ->whereNotNull('kode_prodi')
+                            ->where('kode_prodi', '!=', '')
+                            ->pluck('nama_prodi', 'kode_prodi')
+                            ->all();
+                        if (! empty($prodiMap)) {
+                            $simakUktPerProdi = $simakClient->fetchRekapUktPerProdi($prodiMap, $tKodeStr ?: null, $ang4);
+                        }
+                    } elseif ($this->loadUktProdi) {
+                        $prodiMap = DimProgramStudi::where('status_terkini', true)
+                            ->whereNotNull('kode_prodi')
+                            ->where('kode_prodi', '!=', '')
+                            ->orderBy('nama_prodi')
+                            ->pluck('nama_prodi', 'kode_prodi')
+                            ->all();
+                        if (! empty($prodiMap)) {
+                            $simakUktPerProdi = $simakClient->fetchRekapUktPerProdi($prodiMap, $tKodeStr ?: null, $ang4);
+                        }
+                    }
+                }
+            }
+        }
+
         // Helper closure untuk base query individu
         $table = $useCama ? 'calon_mahasiswas' : 'fact_pendaftar_individu';
         $baseQ = fn() => DB::table($table . ' as f')
@@ -574,7 +925,8 @@ class Dashboard extends Component
             ->sortByDesc('total')->values()->all();
 
         return compact('chartPie','crosstab','uktList',
-            'perProvinsi','perKabupaten','perProdi');
+            'perProvinsi','perKabupaten','perProdi',
+            'simakUktRingkasan','simakUktPerFakultas','simakUktPerProdi');
     }
 
     /**
@@ -646,14 +998,85 @@ class Dashboard extends Component
             ->where('jenis_sekolah', '!=', '')
             ->select('jenis_sekolah')->distinct()->orderBy('jenis_sekolah')->pluck('jenis_sekolah')->toArray();
 
+        $genderLabels = $byGender->pluck('jenis_kelamin')->all();
+        $genderData = $byGender->pluck('total')->map(fn($v) => (int)$v)->all();
+
+        $jenisSekolahLabels = $byJenisSekolah->pluck('jenis_sekolah')->all();
+        $jenisSekolahData = $byJenisSekolah->pluck('total')->map(fn($v) => (int)$v)->all();
+
+        if ($this->filterWilayahStatus === 'aktif') {
+            $simakRekap = $this->getSimakRekap();
+
+            if ($simakRekap !== null) {
+                $jk = is_array($simakRekap['jenis_kelamin'] ?? null) ? $simakRekap['jenis_kelamin'] : null;
+                if ($jk !== null) {
+                    $lk = (int) ($jk['laki_laki'] ?? 0);
+                    $pr = (int) ($jk['perempuan'] ?? 0);
+                    if ($lk > 0 || $pr > 0) {
+                        $genderLabels = ['Laki-laki', 'Perempuan'];
+                        $genderData = [$lk, $pr];
+                    }
+                }
+
+                $sekolahAsal = is_array($simakRekap['sekolah_asal'] ?? null) ? $simakRekap['sekolah_asal'] : null;
+                if ($sekolahAsal !== null) {
+                    if (! empty($sekolahAsal['jenis'])) {
+                        $jenisSekolahLabels = collect($sekolahAsal['jenis'])
+                            ->pluck('jenis')
+                            ->map(fn ($v) => (string) $v)
+                            ->all();
+                        $jenisSekolahData = collect($sekolahAsal['jenis'])
+                            ->pluck('jumlah')
+                            ->map(fn ($v) => (int) $v)
+                            ->all();
+                        $listJenisSekolah = collect($sekolahAsal['jenis'])
+                            ->pluck('jenis')
+                            ->filter()
+                            ->map(fn ($v) => (string) $v)
+                            ->values()
+                            ->all();
+                    }
+
+                    if (! empty($sekolahAsal['teratas'])) {
+                        $searchLower = mb_strtolower(trim($this->searchSekolah));
+                        $filterJenis = trim($this->filterJenisSekolah);
+
+                        $topSekolah = collect($sekolahAsal['teratas'])
+                            ->filter(function ($row) use ($searchLower, $filterJenis) {
+                                $nama = mb_strtolower((string) ($row['nama'] ?? ''));
+                                $jenis = (string) ($row['jenis'] ?? '');
+                                if ($searchLower !== '' && ! str_contains($nama, $searchLower)) {
+                                    return false;
+                                }
+                                if ($filterJenis !== '' && strcasecmp($jenis, $filterJenis) !== 0) {
+                                    return false;
+                                }
+
+                                return true;
+                            })
+                            ->take(10)
+                            ->map(fn ($row) => [
+                                'asal_sekolah' => (string) ($row['nama'] ?? '-')
+                                    . (! empty($row['kabupaten']) ? ' — ' . $row['kabupaten'] : ''),
+                                'jenis_sekolah' => trim((string) ($row['jenis'] ?? '-')
+                                    . (! empty($row['status']) ? ' · ' . $row['status'] : '')),
+                                'total' => (int) ($row['jumlah'] ?? 0),
+                            ])
+                            ->values()
+                            ->all();
+                    }
+                }
+            }
+        }
+
         return [
             'gender' => [
-                'labels' => $byGender->pluck('jenis_kelamin')->all(),
-                'data' => $byGender->pluck('total')->map(fn($v) => (int)$v)->all()
+                'labels' => $genderLabels,
+                'data' => $genderData
             ],
             'jenis_sekolah' => [
-                'labels' => $byJenisSekolah->pluck('jenis_sekolah')->all(),
-                'data' => $byJenisSekolah->pluck('total')->map(fn($v) => (int)$v)->all()
+                'labels' => $jenisSekolahLabels,
+                'data' => $jenisSekolahData
             ],
             'top_sekolah' => $topSekolah,
             'list_jenis_sekolah' => $listJenisSekolah
@@ -835,7 +1258,15 @@ class Dashboard extends Component
             $growth['keketatan'] = $calcGrowth($ketatanSaing, $prevKeketatan);
         }
 
-        $tahunLabel = $tahunList->firstWhere('id', $this->tahunId)?->tahun ?? 'Semua';
+        $tMeta = $this->resolveTahunFilter();
+        $tahunLabel = $tMeta['label'];
+        $tahunMasehiList = $tahunList
+            ->map(fn ($t) => substr((string) $t->tahun, 0, 4))
+            ->filter(fn ($y) => strlen($y) === 4 && ctype_digit($y))
+            ->unique()
+            ->sortDesc()
+            ->values()
+            ->all();
 
         return view('livewire.dashboard', [
             'tahunId' => $this->tahunId,
@@ -843,6 +1274,7 @@ class Dashboard extends Component
             'prodiId' => $this->prodiId,
             'jalurId' => $this->jalurId,
             'tahunList' => $tahunList,
+            'tahunMasehiList' => $tahunMasehiList,
             'fakultasList' => $fakultasList,
             'jalurList' => $jalurList,
             'prodiList' => $prodiList,
@@ -921,6 +1353,26 @@ class Dashboard extends Component
             $trenLabels[] = (string) $t->tahun;
             $trenData[]   = \App\Models\CalonMahasiswa::whereHas('warganegara', fn($q) => $q->where('nama_negara', '!=', 'Indonesia'))
                 ->where('tahun_akademik_id', $t->id)->count();
+        }
+
+        if ($totalAsing === 0) {
+            $simakRekap = $this->getSimakRekap();
+            $simakAsing = is_array($simakRekap['mahasiswa_asing'] ?? null) ? $simakRekap['mahasiswa_asing'] : null;
+            if ($simakAsing !== null && (int) ($simakAsing['total'] ?? 0) > 0) {
+                $totalAsing = (int) $simakAsing['total'];
+                $asingLulus = $totalAsing;
+                $asingRegistrasi = $totalAsing;
+                $perNegara = collect($simakAsing['per_negara'] ?? [])
+                    ->map(fn ($r) => (object) [
+                        'nama_negara' => (string) ($r['negara'] ?? 'Lainnya'),
+                        'kode_negara' => '',
+                        'total' => (int) ($r['jumlah'] ?? 0),
+                    ])
+                    ->sortByDesc('total')
+                    ->take(15)
+                    ->values();
+                $jumlahNegara = $perNegara->count();
+            }
         }
 
         return compact(

@@ -42,6 +42,8 @@ class SimakSyncLog extends Model
     {
         return match ($this->jenis) {
             'master' => 'Master Data (Fakultas, Prodi, Status)',
+            'rekap' => 'Rekap Cepat (Mhs, Dosen, Kelas, Ruangan)',
+            'indeks_nama' => 'Indeks NIM & Nama (Pencarian)',
             'mahasiswa' => 'Data Mahasiswa (Akademik)',
             'pembayaran' => 'Cek Pembayaran / Registrasi PMB',
             'kirim_maba' => 'Kirim Mahasiswa Baru ke SIMAK',

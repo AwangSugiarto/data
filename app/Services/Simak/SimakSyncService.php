@@ -8,8 +8,12 @@ use App\Models\DimProgramStudi;
 use App\Models\DimStatusMahasiswa;
 use App\Models\DimTahunAkademik;
 use App\Models\Mahasiswa;
+use App\Models\SimakMahasiswaCache;
+use App\Models\SimakRekapKampus;
+use App\Models\SimakRekapMahasiswa;
 use App\Models\SimakSyncLog;
 use Carbon\Carbon;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Str;
 use Throwable;
 
@@ -28,13 +32,15 @@ class SimakSyncService
         int $maxPages = 20,
         string $trigger = 'manual',
         ?int $userId = null,
+        ?int $existingLogId = null,
     ): SimakSyncLog {
         @set_time_limit(300);
-        $log = $this->startLog('master', $trigger, $userId, $tahunId, $prodi);
+        $log = $this->startLog('master', $trigger, $userId, $tahunId, $prodi, $existingLogId);
         $stats = ['total' => 0, 'created' => 0, 'updated' => 0, 'skipped' => 0, 'failed' => 0];
         $errors = [];
 
         try {
+            $this->reportProgress($log, $stats, 10, 100, 'Menyiapkan master status mahasiswa...');
             // Pastikan status mahasiswa standar SIMAK tersedia di dim_status_mahasiswas
             $defaultStatuses = [
                 ['kode_status' => 'A', 'nama_status' => 'Aktif', 'warna' => 'green', 'is_aktif_akademik' => true, 'urutan' => 1],
@@ -76,7 +82,9 @@ class SimakSyncService
             }
 
             if (! empty($prodiRows)) {
-                foreach ($prodiRows as $row) {
+                $totalProdiRows = count($prodiRows);
+                $this->reportProgress($log, $stats, 20, 100, "Memproses {$totalProdiRows} prodi & fakultas dari SIMAK...");
+                foreach ($prodiRows as $idx => $row) {
                     $fakultasNama = trim((string) ($row['NamaFakultas'] ?? $row['Fakultas'] ?? ''));
                     $fakultasKode = trim((string) ($row['KodeFakultas'] ?? ''));
                     $prodiKode = trim((string) ($row['KodeProdi'] ?? $row['ProdiID'] ?? ''));
@@ -156,25 +164,27 @@ class SimakSyncService
                 }
             }
 
-            // Tambahan dari GET /kurikulum (opsional, jika endpoint tersedia)
-            try {
-                $kurikulums = $this->client->fetchKurikulum();
-                foreach ($kurikulums as $k) {
-                    $namaProdi = trim((string) ($k['NamaProdi'] ?? ''));
-                    $kodeProdi = trim((string) ($k['ProdiID'] ?? ''));
-                    if ($namaProdi === '' && $kodeProdi === '') {
-                        continue;
+            // Tambahan dari GET /kurikulum hanya jika GET /prodi kosong
+            if (empty($prodiRows)) {
+                try {
+                    $kurikulums = $this->client->fetchKurikulum();
+                    foreach ($kurikulums as $k) {
+                        $namaProdi = trim((string) ($k['NamaProdi'] ?? ''));
+                        $kodeProdi = trim((string) ($k['ProdiID'] ?? ''));
+                        if ($namaProdi === '' && $kodeProdi === '') {
+                            continue;
+                        }
+                        $pKey = strtolower($kodeProdi . '|' . $namaProdi);
+                        if (! isset($seenProdi[$pKey])) {
+                            $stats['total']++;
+                            [$prodiModel, $action] = $this->upsertProdi($kodeProdi, $namaProdi, null);
+                            $seenProdi[$pKey] = $prodiModel;
+                            $stats[$action]++;
+                        }
                     }
-                    $pKey = strtolower($kodeProdi . '|' . $namaProdi);
-                    if (! isset($seenProdi[$pKey])) {
-                        $stats['total']++;
-                        [$prodiModel, $action] = $this->upsertProdi($kodeProdi, $namaProdi, null);
-                        $seenProdi[$pKey] = $prodiModel;
-                        $stats[$action]++;
-                    }
+                } catch (Throwable $e) {
+                    $errors[] = 'Kurikulum (opsional): ' . $e->getMessage();
                 }
-            } catch (Throwable $e) {
-                $errors[] = 'Kurikulum (opsional): ' . $e->getMessage();
             }
 
             return $this->finishLog(
@@ -193,6 +203,249 @@ class SimakSyncService
     }
 
     /**
+     * 1c. Tarik Indeks Ringan (hanya NIM & Nama) dari API SIMAK V2 ke tabel simak_mahasiswa_cache.
+     *     Tidak menyimpan data detail; data detail yang sudah pernah dicari tetap utuh.
+     */
+    public function syncIndeksNimNama(
+        ?string $tahunId = null,
+        string $trigger = 'manual',
+        ?int $userId = null,
+        ?int $existingLogId = null,
+    ): SimakSyncLog {
+        @set_time_limit(600);
+        $log = $this->startLog('indeks_nama', $trigger, $userId, $tahunId, null, $existingLogId);
+        $stats = ['total' => 0, 'created' => 0, 'updated' => 0, 'skipped' => 0, 'failed' => 0];
+        $errors = [];
+
+        try {
+            if (filled($tahunId)) {
+                $tahunTargets = [trim($tahunId)];
+            } else {
+                $cfgTahun = trim((string) config('services.simak.sync_tahun', ''));
+                $tahunTargets = $cfgTahun !== ''
+                    ? array_values(array_filter(array_map('trim', explode(',', $cfgTahun))))
+                    : ['20261', '20252', '20251', '20241', '20231', '20221', '20211', '20201'];
+            }
+
+            $totalYears = max(1, count($tahunTargets));
+            $this->reportProgress($log, $stats, 1, 100, "Menarik indeks NIM & Nama dari SIMAK ({$totalYears} periode)...");
+
+            foreach ($tahunTargets as $yIdx => $tKode) {
+                try {
+                    $this->client->fetchMahasiswaIndexBatch($tKode, function (array $batchRows, int $donePage, int $lastPage, int $totalTahun) use ($log, &$stats, $tKode, $yIdx, $totalYears): void {
+                        if (! empty($batchRows)) {
+                            $now = now();
+                            // Deduplikasi per batch berdasarkan NIM agar upsert bersih
+                            $unique = [];
+                            foreach ($batchRows as $item) {
+                                $unique[$item['nim']] = [
+                                    'nim' => $item['nim'],
+                                    'nama' => $item['nama'],
+                                    'created_at' => $now,
+                                    'updated_at' => $now,
+                                ];
+                            }
+                            $payload = array_values($unique);
+                            foreach (array_chunk($payload, 500) as $chunk) {
+                                SimakMahasiswaCache::upsert($chunk, ['nim'], ['nama', 'updated_at']);
+                            }
+
+                            $countBatch = count($payload);
+                            $stats['total'] += $countBatch;
+                            $stats['updated'] += $countBatch;
+                        }
+
+                        $yearProgress = ($yIdx + ($donePage / max(1, $lastPage))) / $totalYears;
+                        $pct = max(2, min(99, (int) round($yearProgress * 100)));
+                        $this->reportProgress(
+                            $log,
+                            $stats,
+                            $pct,
+                            100,
+                            "Periode {$tKode}: halaman {$donePage}/{$lastPage} (" . number_format($stats['total'], 0, ',', '.') . ' NIM & Nama diproses)...'
+                        );
+                    });
+                } catch (Throwable $e) {
+                    $stats['failed']++;
+                    $errors[] = "Indeks {$tKode}: " . $e->getMessage();
+                }
+            }
+
+            $totalIndeksSekarang = SimakMahasiswaCache::count();
+            $status = empty($errors) ? 'success' : ($stats['total'] > 0 ? 'partial' : 'failed');
+
+            return $this->finishLog(
+                $log,
+                $status,
+                $stats,
+                'Indeks NIM & Nama selesai (' . number_format($stats['total'], 0, ',', '.') . " diproses dari {$totalYears} periode): total indeks lokal " . number_format($totalIndeksSekarang, 0, ',', '.') . ' mahasiswa.',
+                $errors,
+            );
+        } catch (Throwable $e) {
+            $stats['failed']++;
+            $errors[] = $e->getMessage();
+
+            return $this->finishLog($log, 'failed', $stats, 'Gagal menarik indeks NIM & Nama: ' . $e->getMessage(), $errors);
+        }
+    }
+
+    /**
+     * 1b. Sinkronisasi Rekap Cepat (tanpa simpan detail NIM/Nama):
+     *     - Statistik kampus global & per tahun: Dosen, Ruangan, Kelas, Jadwal, Total Mahasiswa
+     *     - Rekap jumlah mahasiswa per (Tahun Akademik, Program Studi) menggunakan meta.pagination.total (page=1).
+     */
+    public function syncRekap(
+        ?string $tahunId = null,
+        ?string $prodi = null,
+        string $trigger = 'manual',
+        ?int $userId = null,
+        ?int $existingLogId = null,
+    ): SimakSyncLog {
+        @set_time_limit(300);
+        $log = $this->startLog('rekap', $trigger, $userId, $tahunId, $prodi, $existingLogId);
+        $stats = ['total' => 0, 'created' => 0, 'updated' => 0, 'skipped' => 0, 'failed' => 0];
+        $errors = [];
+
+        try {
+            $this->reportProgress($log, $stats, 1, 100, 'Mengambil statistik global (Dosen, Ruangan, Kelas, Mahasiswa)...');
+
+            // 1. Statistik global kampus (Ruangan, Kelas, Jadwal, Mahasiswa total; Dosen Aktif dihitung dari /jadwal)
+            $totalRuangan = $this->client->countResource('/ruangan');
+            $totalKelasGlobal = $this->client->countResource('/kelas');
+            $totalJadwalGlobal = $this->client->countResource('/jadwal');
+            $totalMhsGlobal = $this->client->countMahasiswa();
+            $latestDosenAktif = (int) (SimakRekapKampus::where('tahun_kode', 'global')->value('total_dosen') ?? 0);
+
+            // 2. Tentukan daftar tahun target
+            if (filled($tahunId)) {
+                $tahunTargets = [trim($tahunId)];
+            } else {
+                $cfgTahun = trim((string) config('services.simak.sync_tahun', ''));
+                $tahunTargets = $cfgTahun !== ''
+                    ? array_values(array_filter(array_map('trim', explode(',', $cfgTahun))))
+                    : DimTahunAkademik::orderByDesc('tahun')->limit(5)->pluck('tahun')->map(fn ($t) => (string) $t)->all();
+            }
+
+            // 3. Daftar prodi yang punya kode_prodi
+            $prodiList = DimProgramStudi::query()
+                ->whereNotNull('kode_prodi')
+                ->where('kode_prodi', '!=', '')
+                ->where('status_terkini', true)
+                ->when(filled($prodi), fn ($q) => $q->where('kode_prodi', trim($prodi))->orWhere('nama_prodi', 'like', '%' . trim($prodi) . '%'))
+                ->orderBy('id')
+                ->get(['id', 'kode_prodi', 'nama_prodi']);
+
+            $totalSteps = max(1, count($tahunTargets) * ($prodiList->count() + 1));
+            $doneSteps = 0;
+
+            foreach ($tahunTargets as $tKode) {
+                $tahunModel = $this->resolveTahunAkademik($tKode);
+
+                // Rekap kampus per tahun (kelas, jadwal, total mahasiswa, & dosen aktif mengajar dari /jadwal)
+                $dosenAktifTahun = 0;
+                try {
+                    $mhsTahun = $this->client->countMahasiswa($tKode);
+                    $kelasTahun = $this->client->countResource('/kelas', ['tahun' => $tKode]);
+                    $jadwalStats = $this->client->countDosenAktifMengajar($tKode);
+                    $dosenAktifTahun = $jadwalStats['total_dosen_aktif'];
+                    $jadwalTahun = $jadwalStats['total_jadwal'];
+
+                    if ($dosenAktifTahun > 0 && ($latestDosenAktif === 0 || $tKode === $tahunTargets[0])) {
+                        $latestDosenAktif = $dosenAktifTahun;
+                    }
+
+                    SimakRekapKampus::updateOrCreate(
+                        ['tahun_kode' => (string) $tahunModel->tahun],
+                        [
+                            'total_mahasiswa' => $mhsTahun,
+                            'total_dosen' => $dosenAktifTahun,
+                            'total_ruangan' => $totalRuangan,
+                            'total_kelas' => $kelasTahun,
+                            'total_jadwal' => $jadwalTahun,
+                            'synced_at' => now(),
+                        ],
+                    );
+                } catch (Throwable $e) {
+                    $errors[] = "Rekap kampus {$tKode}: " . $e->getMessage();
+                }
+
+                $doneSteps++;
+
+                foreach ($prodiList as $p) {
+                    $stats['total']++;
+                    $doneSteps++;
+
+                    try {
+                        $jumlah = $this->client->countMahasiswa($tKode, $p->kode_prodi);
+                        $existing = SimakRekapMahasiswa::where('tahun_akademik_id', $tahunModel->id)
+                            ->where('program_studi_id', $p->id)
+                            ->first();
+
+                        if ($existing) {
+                            $existing->update([
+                                'jumlah_mahasiswa' => $jumlah,
+                                'synced_at' => now(),
+                            ]);
+                            $stats['updated']++;
+                        } else {
+                            SimakRekapMahasiswa::create([
+                                'tahun_akademik_id' => $tahunModel->id,
+                                'program_studi_id' => $p->id,
+                                'jumlah_mahasiswa' => $jumlah,
+                                'synced_at' => now(),
+                            ]);
+                            $stats['created']++;
+                        }
+                    } catch (Throwable $e) {
+                        $stats['failed']++;
+                        if (count($errors) < 50) {
+                            $errors[] = "Tahun {$tKode} Prodi {$p->kode_prodi}: " . $e->getMessage();
+                        }
+                    }
+
+                    if ($doneSteps % 5 === 0 || $doneSteps === $totalSteps) {
+                        $this->reportProgress(
+                            $log,
+                            $stats,
+                            $doneSteps,
+                            $totalSteps,
+                            "Rekap Tahun {$tKode} — {$doneSteps}/{$totalSteps} titik data (Dosen Aktif: {$dosenAktifTahun}, Ruangan: {$totalRuangan})..."
+                        );
+                    }
+                }
+            }
+
+            // Simpan statistik global dengan jumlah Dosen Aktif Mengajar terbaru
+            SimakRekapKampus::updateOrCreate(
+                ['tahun_kode' => 'global'],
+                [
+                    'total_mahasiswa' => $totalMhsGlobal,
+                    'total_dosen' => $latestDosenAktif,
+                    'total_ruangan' => $totalRuangan,
+                    'total_kelas' => $totalKelasGlobal,
+                    'total_jadwal' => $totalJadwalGlobal,
+                    'synced_at' => now(),
+                ],
+            );
+
+            $status = $stats['failed'] > 0 ? ($stats['created'] + $stats['updated'] > 0 ? 'partial' : 'failed') : 'success';
+
+            return $this->finishLog(
+                $log,
+                $status,
+                $stats,
+                "Rekap Cepat selesai (" . count($tahunTargets) . " tahun, {$stats['total']} prodi): {$stats['created']} baru, {$stats['updated']} diperbarui, {$stats['failed']} gagal. (Dosen Aktif: " . number_format($latestDosenAktif) . ", Ruangan: " . number_format($totalRuangan) . ", Kelas: " . number_format($totalKelasGlobal) . ")",
+                $errors,
+            );
+        } catch (Throwable $e) {
+            $stats['failed']++;
+            $errors[] = $e->getMessage();
+
+            return $this->finishLog($log, 'failed', $stats, 'Gagal sinkronisasi Rekap Cepat: ' . $e->getMessage(), $errors);
+        }
+    }
+
+    /**
      * 2. Sinkronisasi Data Mahasiswa dari SIMAK (GET /mahasiswa) ke tabel mahasiswas & calon_mahasiswas.
      */
     public function syncMahasiswa(
@@ -201,19 +454,29 @@ class SimakSyncService
         int $maxPages = 200,
         string $trigger = 'manual',
         ?int $userId = null,
+        ?int $existingLogId = null,
     ): SimakSyncLog {
-        @set_time_limit(300);
-        $log = $this->startLog('mahasiswa', $trigger, $userId, $tahunId, $prodi);
+        @set_time_limit(600);
+        $log = $this->startLog('mahasiswa', $trigger, $userId, $tahunId, $prodi, $existingLogId);
         $stats = ['total' => 0, 'created' => 0, 'updated' => 0, 'skipped' => 0, 'failed' => 0];
         $errors = [];
 
         try {
+            $this->reportProgress($log, $stats, 0, 0, 'Menghubungi API SIMAK (GET /mahasiswa)...');
             $page = 1;
             while ($page <= $maxPages) {
                 $result = $this->client->fetchMahasiswaPage($page, $tahunId, $prodi);
                 $rows = $result['data'];
                 if (empty($rows)) {
                     break;
+                }
+
+                $pagination = $result['pagination'];
+                $lastPage = (int) ($pagination['last_page'] ?? $pagination['total_pages'] ?? 0);
+                $effectiveLastPage = $lastPage > 0 ? min($lastPage, $maxPages) : $maxPages;
+                $totalTarget = (int) ($pagination['total'] ?? 0);
+                if ($totalTarget > $maxPages * 50) {
+                    $totalTarget = $maxPages * 50;
                 }
 
                 foreach ($rows as $row) {
@@ -230,8 +493,16 @@ class SimakSyncService
                     }
                 }
 
-                $pagination = $result['pagination'];
-                $lastPage = (int) ($pagination['last_page'] ?? $pagination['total_pages'] ?? 0);
+                $targetLabel = $totalTarget > 0 ? number_format($totalTarget) : '?';
+                $pageLabel = $lastPage > 0 ? "{$page}/{$effectiveLastPage}" : (string) $page;
+                $this->reportProgress(
+                    $log,
+                    $stats,
+                    $stats['total'],
+                    $totalTarget > 0 ? $totalTarget : max($stats['total'], $effectiveLastPage * 50),
+                    "Halaman {$pageLabel} — " . number_format($stats['total']) . " / {$targetLabel} mahasiswa diproses..."
+                );
+
                 if ($lastPage > 0 && $page >= $lastPage) {
                     break;
                 }
@@ -268,8 +539,10 @@ class SimakSyncService
         int $limit = 500,
         string $trigger = 'manual',
         ?int $userId = null,
+        ?int $existingLogId = null,
     ): SimakSyncLog {
-        $log = $this->startLog('pembayaran', $trigger, $userId, $tahunId, $prodi);
+        @set_time_limit(300);
+        $log = $this->startLog('pembayaran', $trigger, $userId, $tahunId, $prodi, $existingLogId);
         $stats = ['total' => 0, 'created' => 0, 'updated' => 0, 'skipped' => 0, 'failed' => 0];
         $errors = [];
 
@@ -292,10 +565,12 @@ class SimakSyncService
             }
 
             $candidates = $query->limit($limit)->get();
+            $totalCandidates = $candidates->count();
+            $this->reportProgress($log, $stats, 0, $totalCandidates, "Memeriksa status pembayaran {$totalCandidates} calon mahasiswa...");
             $notFoundCount = 0;
             $unpaidCount = 0;
 
-            foreach ($candidates as $cama) {
+            foreach ($candidates as $idx => $cama) {
                 $stats['total']++;
                 $tahunKode = (string) ($cama->tahunAkademik?->tahun ?? $tahunId ?? '');
                 if ($tahunKode === '') {
@@ -336,6 +611,10 @@ class SimakSyncService
                         $errors[] = "No. Daftar {$cama->nomor_pendaftaran}: " . $e->getMessage();
                     }
                 }
+
+                if ($stats['total'] % 10 === 0 || $stats['total'] === $totalCandidates) {
+                    $this->reportProgress($log, $stats, $stats['total'], $totalCandidates, "Memeriksa {$stats['total']} / {$totalCandidates} calon mahasiswa...");
+                }
             }
 
             $status = $stats['failed'] > 0 ? ($stats['created'] > 0 ? 'partial' : 'failed') : 'success';
@@ -364,8 +643,10 @@ class SimakSyncService
         int $limit = 200,
         string $trigger = 'manual',
         ?int $userId = null,
+        ?int $existingLogId = null,
     ): SimakSyncLog {
-        $log = $this->startLog('kirim_maba', $trigger, $userId, $tahunId, $prodi);
+        @set_time_limit(300);
+        $log = $this->startLog('kirim_maba', $trigger, $userId, $tahunId, $prodi, $existingLogId);
         $stats = ['total' => 0, 'created' => 0, 'updated' => 0, 'skipped' => 0, 'failed' => 0];
         $errors = [];
 
@@ -399,6 +680,8 @@ class SimakSyncService
             }
 
             $list = $query->limit($limit)->get();
+            $totalList = $list->count();
+            $this->reportProgress($log, $stats, 0, $totalList, "Mengirim {$totalList} mahasiswa baru ke SIMAK...");
 
             foreach ($list as $mhs) {
                 $stats['total']++;
@@ -442,6 +725,10 @@ class SimakSyncService
                     if (count($errors) < 50) {
                         $errors[] = "NIM {$mhs->nim}: " . $e->getMessage();
                     }
+                }
+
+                if ($stats['total'] % 10 === 0 || $stats['total'] === $totalList) {
+                    $this->reportProgress($log, $stats, $stats['total'], $totalList, "Mengirim {$stats['total']} / {$totalList} mahasiswa baru...");
                 }
             }
 
@@ -645,16 +932,26 @@ class SimakSyncService
 
         $existing = null;
         if ($cleanKode !== '') {
-            $existing = DimProgramStudi::where('kode_prodi', $cleanKode)
-                ->orWhere('kode_dikti', $cleanKode)
+            $existing = DimProgramStudi::where(function ($q) use ($cleanKode) {
+                $q->where('kode_prodi', $cleanKode)
+                    ->orWhere('kode_dikti', $cleanKode);
+            })
+                ->when($fakultas, fn ($q) => $q->orderByRaw('CASE WHEN fakultas_id = ? THEN 0 ELSE 1 END', [$fakultas->id]))
+                ->orderByDesc('status_terkini')
+                ->orderBy('id')
                 ->first();
         }
         if (! $existing && $cleanNama !== '') {
-            $existing = DimProgramStudi::whereRaw('LOWER(nama_prodi) = ?', [strtolower($cleanNama)])
-                ->orWhere(function ($q) use ($strippedNama, $jenjang) {
-                    $q->whereRaw('LOWER(nama_prodi) = ?', [strtolower($strippedNama)])
-                        ->where('jenjang', $jenjang);
-                })
+            $existing = DimProgramStudi::where(function ($q) use ($cleanNama, $strippedNama, $jenjang) {
+                $q->whereRaw('LOWER(nama_prodi) = ?', [strtolower($cleanNama)])
+                    ->orWhere(function ($q2) use ($strippedNama, $jenjang) {
+                        $q2->whereRaw('LOWER(nama_prodi) = ?', [strtolower($strippedNama)])
+                            ->where('jenjang', $jenjang);
+                    });
+            })
+                ->when($fakultas, fn ($q) => $q->orderByRaw('CASE WHEN fakultas_id = ? THEN 0 ELSE 1 END', [$fakultas->id]))
+                ->orderByDesc('status_terkini')
+                ->orderBy('id')
                 ->first();
         }
 
@@ -689,7 +986,8 @@ class SimakSyncService
             'kode_prodi' => $cleanKode !== '' ? $cleanKode : Str::upper(Str::substr(Str::slug($cleanNama, ''), 0, 10)),
             'kode_dikti' => ctype_digit($cleanKode) ? $cleanKode : null,
             'jenjang' => $jenjang,
-            'status_terkini' => true,
+            'status_terkini' => false,
+            'keterangan' => 'Otomatis dari API SIMAK (menunggu verifikasi aktif di Master Prodi)',
         ]);
 
         return [$created, 'created'];
@@ -788,13 +1086,56 @@ class SimakSyncService
         }
     }
 
+    public static function progressCacheKey(int $logId): string
+    {
+        return "simak_sync_progress_{$logId}";
+    }
+
+    /**
+     * @param  array{total: int, created: int, updated: int, skipped: int, failed: int}  $stats
+     */
+    private function reportProgress(SimakSyncLog $log, array $stats, int $current, int $total, string $message): void
+    {
+        $percent = $total > 0 ? min(99, (int) round(($current / $total) * 100)) : 0;
+
+        Cache::put(self::progressCacheKey($log->id), [
+            'current' => $current,
+            'total' => $total,
+            'percent' => $percent,
+            'message' => $message,
+            'updated_at' => now()->format('H:i:s'),
+        ], 900);
+
+        $log->update([
+            'total_diproses' => $stats['total'],
+            'created_count' => $stats['created'],
+            'updated_count' => $stats['updated'],
+            'skipped_count' => $stats['skipped'],
+            'failed_count' => $stats['failed'],
+            'ringkasan' => $message,
+        ]);
+    }
+
     private function startLog(
         string $jenis,
         string $trigger,
         ?int $userId,
         ?string $tahunId,
         ?string $prodi,
+        ?int $existingLogId = null,
     ): SimakSyncLog {
+        if ($existingLogId !== null) {
+            $existing = SimakSyncLog::find($existingLogId);
+            if ($existing) {
+                $existing->update([
+                    'status' => 'running',
+                    'started_at' => $existing->started_at ?? now(),
+                ]);
+
+                return $existing;
+            }
+        }
+
         return SimakSyncLog::create([
             'jenis' => $jenis,
             'trigger' => $trigger,
@@ -817,6 +1158,8 @@ class SimakSyncService
         string $ringkasan,
         array $errors = [],
     ): SimakSyncLog {
+        Cache::forget(self::progressCacheKey($log->id));
+
         $log->update([
             'status' => $status,
             'total_diproses' => $stats['total'],
@@ -828,6 +1171,8 @@ class SimakSyncService
             'detail_errors' => ! empty($errors) ? $errors : null,
             'finished_at' => now(),
         ]);
+
+        \App\Http\Controllers\LandingController::clearCache();
 
         return $log->fresh();
     }

@@ -2,6 +2,7 @@
 
 namespace App\Livewire\MasterData;
 
+use App\Http\Controllers\LandingController;
 use App\Models\DimFakultas;
 use App\Models\DimProgramStudi;
 use App\Models\ProdiAlias;
@@ -182,6 +183,7 @@ class ProdiIndex extends Component
             session()->flash('success', 'Program Studi berhasil ditambahkan.');
         }
 
+        LandingController::clearCache();
         $this->showModal = false;
     }
 
@@ -202,6 +204,7 @@ class ProdiIndex extends Component
     {
         $p = DimProgramStudi::findOrFail($id);
         $p->update(['status_terkini' => !$p->status_terkini]);
+        LandingController::clearCache();
     }
 
     public function openAlias(int $id): void
@@ -240,6 +243,7 @@ class ProdiIndex extends Component
                 $prodi->alias()->delete();
                 $prodi->delete();
             });
+            LandingController::clearCache();
             session()->flash('success', 'Program Studi berhasil dihapus.');
         } catch (QueryException $e) {
             // Error 1451 is foreign key constraint violation
@@ -259,6 +263,7 @@ class ProdiIndex extends Component
             $this->sortColumn = $column;
             $this->sortDirection = 'asc';
         }
+        $this->resetPage();
     }
 
     public function render()
@@ -272,9 +277,12 @@ class ProdiIndex extends Component
         if ($this->sortColumn === 'fakultas.nama_fakultas') {
             $query->leftJoin('dim_fakultas', 'dim_program_studi.fakultas_id', '=', 'dim_fakultas.id')
                   ->select('dim_program_studi.*')
-                  ->orderBy('dim_fakultas.nama_fakultas', $this->sortDirection);
+                  ->orderBy('dim_fakultas.nama_fakultas', $this->sortDirection)
+                  ->orderBy('dim_program_studi.nama_prodi', 'asc')
+                  ->orderBy('dim_program_studi.id', 'asc');
         } else {
-            $query->orderBy($this->sortColumn, $this->sortDirection);
+            $query->orderBy('dim_program_studi.' . $this->sortColumn, $this->sortDirection)
+                  ->orderBy('dim_program_studi.id', 'asc');
         }
 
         $prodi = $query->paginate(10);

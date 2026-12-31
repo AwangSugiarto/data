@@ -59,6 +59,9 @@
                     <th wire:click="sortBy('status_terkini')" class="px-4 py-3 text-center font-semibold text-gray-700 cursor-pointer hover:bg-gray-100 transition">
                         <div class="flex items-center justify-center gap-1">Status @if($sortColumn === 'status_terkini') <span class="text-xs">{{ $sortDirection === 'asc' ? '↑' : '↓' }}</span> @endif</div>
                     </th>
+                    <th wire:click="sortBy('berlaku_dari')" class="px-4 py-3 text-left font-semibold text-gray-700 cursor-pointer hover:bg-gray-100 transition">
+                        <div class="flex items-center gap-1">Berlaku @if($sortColumn === 'berlaku_dari') <span class="text-xs">{{ $sortDirection === 'asc' ? '↑' : '↓' }}</span> @endif</div>
+                    </th>
                     <th class="px-4 py-3 text-center font-semibold text-gray-700">Aksi</th>
                 </tr>
             </thead>
@@ -82,6 +85,10 @@
                             {{ $p->status_terkini ? 'Aktif' : 'Non-aktif' }}
                         </button>
                     </td>
+                    <td class="px-4 py-3 text-gray-500 text-xs whitespace-nowrap">
+                        {{ $p->berlaku_dari ? $p->berlaku_dari->format('Y') : '-' }}
+                        {{ $p->berlaku_sampai ? '– ' . $p->berlaku_sampai->format('Y') : '' }}
+                    </td>
                     <td class="px-4 py-3 text-center">
                         <div class="flex justify-center gap-2">
                             <button wire:click="openAlias({{ $p->id }})" class="px-2 py-1 bg-purple-50 text-purple-600 text-xs rounded border border-purple-200 hover:bg-purple-100 transition">
@@ -97,7 +104,7 @@
                     </td>
                 </tr>
                 @empty
-                <tr><td colspan="8" class="px-4 py-8 text-center text-gray-400">Tidak ada data program studi.</td></tr>
+                <tr><td colspan="9" class="px-4 py-8 text-center text-gray-400">Tidak ada data program studi.</td></tr>
                 @endforelse
             </tbody>
         </table>

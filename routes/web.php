@@ -71,10 +71,12 @@ Route::middleware(['auth'])->prefix('manajemen-pmb')->name('manajemen-pmb.')->gr
 Route::middleware(['auth'])->prefix('akademik')->name('akademik.')->group(function () {
     Route::get('mahasiswa',  \App\Livewire\Akademik\MahasiswaIndex::class)->name('mahasiswa');
     Route::get('dashboard',  \App\Livewire\Akademik\MahasiswaDashboard::class)->name('dashboard');
+    Route::redirect('cari-simak', '/pencarian')->name('cari-simak');
 });
 
-// ─── Data Individu ────────────────────────────────────────────────────────────
+// ─── Pencarian Mahasiswa ──────────────────────────────────────────────────────
 Route::middleware(['auth'])->group(function () {
+    Route::get('pencarian', \App\Livewire\Akademik\SimakCariMahasiswa::class)->name('pencarian');
     Route::get('data-individu', \App\Livewire\DataIndividu::class)->name('data-individu');
 });
 

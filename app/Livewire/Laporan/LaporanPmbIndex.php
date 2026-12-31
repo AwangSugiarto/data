@@ -63,7 +63,13 @@ class LaporanPmbIndex extends Component
                     ->when($this->jalurId, fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
                     ->sum('jumlah_peminat');
                 
-                $lulus = \App\Models\CalonMahasiswa::where('program_studi_id', $prodi->id)
+                $rekapSimak = ! $this->jalurId
+                    ? (int) \App\Models\SimakRekapMahasiswa::where('program_studi_id', $prodi->id)
+                        ->when($this->tahunId, fn($q) => $q->where('tahun_akademik_id', $this->tahunId))
+                        ->sum('jumlah_mahasiswa')
+                    : 0;
+
+                $lulusCama = \App\Models\CalonMahasiswa::where('program_studi_id', $prodi->id)
                     ->where(function($q) {
                         $q->where('is_lulus', true)
                           ->orWhereHas('mahasiswa');
@@ -72,11 +78,14 @@ class LaporanPmbIndex extends Component
                     ->when($this->jalurId, fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
                     ->count();
 
-                $registrasi = \App\Models\CalonMahasiswa::where('program_studi_id', $prodi->id)
+                $regCama = \App\Models\CalonMahasiswa::where('program_studi_id', $prodi->id)
                     ->whereHas('mahasiswa')
                     ->when($this->tahunId, fn($q) => $q->where('tahun_akademik_id', $this->tahunId))
                     ->when($this->jalurId, fn($q) => $q->where('jalur_seleksi_id', $this->jalurId))
                     ->count();
+
+                $lulus = max($lulusCama, $rekapSimak);
+                $registrasi = max($regCama, $rekapSimak);
 
                 if ($kuota > 0 || $daftar > 0 || $lulus > 0 || $registrasi > 0) {
                     $prodiData[] = [
@@ -103,6 +112,6 @@ class LaporanPmbIndex extends Component
         }
 
         return view('livewire.laporan.laporan-pmb-index', compact('tahunList', 'jalurList', 'fakultasListDropdown', 'laporanData'))
-            ->layout('layouts.app', ['title' => 'Laporan Rekapitulasi PMB']);
+            ->layout('layouts.app', ['title' => 'Cetak Laporan PMB']);
     }
 }

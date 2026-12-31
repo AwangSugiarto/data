@@ -7,11 +7,11 @@
     <script>
     window.dashboardCharts = function($wire, tren, jalur, topProdi, fakultas, wilayah, ukt, profil, asing) {
         const palette = {
-            blue:   '#4F46E5', blueLight: 'rgba(79, 70, 229, 0.15)', // Indigo
-            green:  '#10B981', greenLight: 'rgba(16, 185, 129, 0.15)', // Emerald
-            orange: '#F59E0B', orangeLight: 'rgba(245, 158, 11, 0.15)', // Amber
-            purple: '#8B5CF6', purpleLight: 'rgba(139, 92, 246, 0.15)', // Violet
-            donut: ['#4F46E5','#06B6D4','#10B981','#F59E0B','#F43F5E','#8B5CF6','#EC4899','#6366F1','#84CC16','#F97316'],
+            blue:   '#0A57A6', blueLight:   'rgba(10, 87, 166, 0.14)',   // UIN RF Royal Blue
+            green:  '#0096D6', greenLight:  'rgba(0, 150, 214, 0.14)',   // UIN RF Cerulean Blue
+            orange: '#E9B949', orangeLight: 'rgba(233, 185, 73, 0.18)',  // UIN RF Gold
+            purple: '#04244A', purpleLight: 'rgba(4, 36, 74, 0.12)',     // UIN RF Deep Navy
+            donut: ['#0A57A6','#E9B949','#0096D6','#04244A','#10B981','#38BDF8','#D97706','#1E40AF','#0F766E','#64748B'],
         };
 
         const baseOptions = {
@@ -23,13 +23,16 @@
         let mapInstance = null;
 
         return {
-            activeTab: 'overview',
+            activeTab: $wire.entangle('activeTab'),
             mapData: wilayah.mapData,
 
             init() {
                 this.$nextTick(() => {
                     this.renderAll();
                     this.renderAsing();
+                    if (this.activeTab === 'wilayah') {
+                        setTimeout(() => this.renderMap(), 120);
+                    }
                 });
 
                 // Re-render saat Livewire update (filter berubah)
@@ -72,17 +75,64 @@
             renderTren() {
                 const ctx = document.getElementById('chartTren');
                 if (!ctx) return;
+                const trenValueLabelsPlugin = {
+                    id: 'trenValueLabels',
+                    afterDatasetsDraw(chart) {
+                        const { ctx: c } = chart;
+                        c.save();
+                        c.font = '700 11px Inter, Outfit, sans-serif';
+                        c.textAlign = 'center';
+                        c.textBaseline = 'bottom';
+
+                        const placed = [];
+                        chart.data.datasets.forEach((ds, dsIdx) => {
+                            const meta = chart.getDatasetMeta(dsIdx);
+                            if (meta.hidden) return;
+                            meta.data.forEach((pt, idx) => {
+                                const val = Number(ds.data[idx] ?? 0);
+                                if (!val) return;
+                                let x = pt.x;
+                                let y = pt.y - 8;
+
+                                // Hindari tumpuk angka jika dua dataset bernilai sama di titik yang sama
+                                const duplicate = placed.some(p => Math.abs(p.x - x) < 18 && Math.abs(p.y - y) < 14 && p.val === val);
+                                if (duplicate) return;
+                                if (placed.some(p => Math.abs(p.x - x) < 28 && Math.abs(p.y - y) < 14)) {
+                                    y -= 14;
+                                }
+
+                                placed.push({ x, y, val });
+                                const text = val.toLocaleString('id-ID');
+                                c.lineWidth = 3;
+                                c.strokeStyle = 'rgba(255,255,255,0.92)';
+                                c.strokeText(text, x, y);
+                                c.fillStyle = ds.borderColor || '#334155';
+                                c.fillText(text, x, y);
+                            });
+                        });
+                        c.restore();
+                    },
+                };
+
                 charts.tren = new Chart(ctx, {
                     type: 'line',
                     data: {
                         labels: tren.labels,
                         datasets: [
-                            { label: 'Pendaftar', data: tren.daftar, borderColor: palette.blue, backgroundColor: palette.blueLight, fill: true, tension: 0.4 },
-                            { label: 'Lulus', data: tren.lulus, borderColor: palette.green, backgroundColor: palette.greenLight, fill: true, tension: 0.4 },
-                            { label: 'Registrasi', data: tren.registrasi, borderColor: palette.orange, backgroundColor: palette.orangeLight, fill: true, tension: 0.4 },
+                            { label: 'Pendaftar', data: tren.daftar, borderColor: palette.blue, backgroundColor: palette.blueLight, fill: true, tension: 0.4, pointRadius: 4, pointHoverRadius: 6 },
+                            { label: 'Lulus', data: tren.lulus, borderColor: palette.green, backgroundColor: palette.greenLight, fill: true, tension: 0.4, pointRadius: 4, pointHoverRadius: 6 },
+                            { label: 'Registrasi', data: tren.registrasi, borderColor: palette.orange, backgroundColor: palette.orangeLight, fill: true, tension: 0.4, pointRadius: 4, pointHoverRadius: 6 },
                         ],
                     },
-                    options: { ...baseOptions, scales: { x: { grid: { display: false } }, y: { beginAtZero: true } } },
+                    options: {
+                        ...baseOptions,
+                        layout: { padding: { top: 24, right: 16, left: 8 } },
+                        scales: {
+                            x: { grid: { display: false } },
+                            y: { beginAtZero: true, grace: '12%' },
+                        },
+                    },
+                    plugins: [trenValueLabelsPlugin],
                 });
             },
             renderJalur() {
@@ -328,28 +378,50 @@
         class="py-6 px-4 max-w-6xl mx-auto min-h-screen bg-gradient-to-br from-slate-50 via-white to-blue-50"
         x-data='dashboardCharts($wire, @json($chartTren), @json($chartJalur), @json($chartTopProdi), @json($chartFakultas), @json($chartWilayah), @json($chartUkt), @json($chartProfil), @json($chartAsing))'
         x-init="init(); initProfil(); $nextTick(() => renderAsing())"
-        wire:key="dashboard-{{ $tahunId }}-{{ $fakultasId }}-{{ $prodiId }}-{{ $jalurId }}"
+        wire:key="dashboard-{{ $tahunId }}-{{ $fakultasId }}-{{ $prodiId }}-{{ $jalurId }}-{{ $filterWilayahStatus }}"
     >
 
-        {{-- ── Header ─────────────────────────────────────────────────────── --}}
-        <div class="flex flex-wrap items-center justify-between gap-4 mb-8">
-            <div>
-                <h1 class="text-3xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-blue-700 to-indigo-600 drop-shadow-sm font-['Outfit']">Dashboard PMB</h1>
-                <p class="text-sm text-gray-500 mt-1 font-medium">Penerimaan Mahasiswa Baru — UIN Raden Fatah Palembang</p>
+        {{-- ── Header (selaras dengan /beranda #04244A + #E9B949) ─────────── --}}
+        <div class="bg-uin-cyber rounded-3xl p-6 sm:p-7 mb-7 text-white shadow-lg flex flex-wrap items-center justify-between gap-4 overflow-hidden">
+            <div class="relative z-10">
+                <div class="inline-flex items-center gap-2 text-[10px] font-bold uppercase tracking-[0.22em] mb-1.5" style="color: #8ED3F4;">
+                    <span class="w-2 h-2 rounded-full" style="background-color: #E9B949;"></span>
+                    Satu Data Terpadu · UIN Raden Fatah Palembang
+                </div>
+                <h1 class="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
+                    Laporan <span style="color: #E9B949;">PMB</span>
+                </h1>
+                <p class="text-xs sm:text-sm text-slate-300 mt-1">Rekapitulasi Penerimaan Mahasiswa Baru, Tren Tahunan, dan Sebaran Data</p>
             </div>
-            <div class="text-xs text-slate-500 bg-white/60 backdrop-blur-md px-4 py-2 rounded-full border border-white shadow-sm">
-                Data per: <strong class="text-slate-800 font-semibold">{{ $tahunLabel }}</strong>
+            <div class="relative z-10 flex items-center gap-2">
+                <div class="text-xs px-4 py-2 rounded-full border border-white/15 bg-white/10 text-slate-100">
+                    Data per: <strong style="color: #E9B949;">{{ $tahunLabel }}</strong>
+                </div>
+                <a href="{{ route('laporan.pmb') }}" class="text-xs font-bold px-4 py-2 rounded-full transition shadow" style="background-color: #E9B949; color: #04244A;">
+                    🖨️ Cetak
+                </a>
             </div>
         </div>
 
-        {{-- ── Filter Bar ──────────────────────────────────────────────────── --}}
-        <div class="bg-white/70 backdrop-blur-lg rounded-2xl border border-white/60 shadow-lg shadow-slate-200/50 p-5 mb-8 flex flex-wrap gap-4 items-end transition-all hover:shadow-xl">
-            <div class="flex-1 min-w-[150px]">
-                <label class="block text-xs font-semibold text-slate-500 mb-1.5 uppercase tracking-wider">Tahun Akademik</label>
-                <select wire:model.live="tahunId" class="w-full bg-white/80 border border-slate-200 rounded-xl px-4 py-2.5 text-sm font-medium text-slate-700 focus:ring-2 focus:ring-indigo-500/50 focus:border-indigo-500 focus:outline-none transition-all shadow-sm">
-                    @foreach($tahunList as $t)
-                    <option value="{{ $t->id }}">{{ $t->tahun }}</option>
+        {{-- ── Filter Bar (Sticky saat di-scroll) ──────────────────────────── --}}
+        <div class="rounded-2xl border shadow-lg shadow-slate-200/50 p-4 mb-6 flex flex-wrap gap-3 items-end transition-all"
+             style="position: sticky; top: 108px; z-index: 30; background: rgba(255, 255, 255, 0.96); backdrop-filter: blur(12px); border-color: rgba(10,87,166,0.15);">
+            <div class="flex-1 min-w-[120px]">
+                <label class="block text-xs font-semibold text-slate-500 mb-1.5 uppercase tracking-wider">Tahun</label>
+                <select wire:model.live="filterTahun4" class="w-full bg-white/80 border border-slate-200 rounded-xl px-4 py-2.5 text-sm font-medium text-slate-700 focus:ring-2 focus:ring-indigo-500/50 focus:border-indigo-500 focus:outline-none transition-all shadow-sm">
+                    @foreach($tahunMasehiList ?? [] as $ym)
+                        <option value="{{ $ym }}">{{ $ym }}</option>
                     @endforeach
+                </select>
+            </div>
+            <div class="flex-1 min-w-[140px]">
+                <label class="block text-xs font-semibold text-slate-500 mb-1.5 uppercase tracking-wider">Semester</label>
+                <select wire:model.live="filterSemester" class="w-full bg-white/80 border border-slate-200 rounded-xl px-4 py-2.5 text-sm font-medium text-slate-700 focus:ring-2 focus:ring-indigo-500/50 focus:border-indigo-500 focus:outline-none transition-all shadow-sm">
+                    <option value="">Semua Semester</option>
+                    <option value="1">Ganjil ({{ $filterTahun4 }}1)</option>
+                    @if($tahunList->contains(fn($t) => (string) $t->tahun === ($filterTahun4 . '2')))
+                        <option value="2">Genap ({{ $filterTahun4 }}2)</option>
+                    @endif
                 </select>
             </div>
             <div class="flex-1 min-w-[150px]">
@@ -385,20 +457,104 @@
             </button>
         </div>
 
-        {{-- ── Navigation Tabs ─────────────────────────────────────────────── --}}
-        <div class="flex space-x-1 p-1.5 bg-slate-200/50 backdrop-blur-md rounded-2xl mb-8 w-max shadow-inner border border-slate-200/60">
-            <button @click="activeTab = 'overview'" :class="{'bg-white shadow-md text-indigo-700 scale-100 font-semibold': activeTab === 'overview', 'text-slate-500 hover:text-slate-700 scale-95 font-medium': activeTab !== 'overview'}" class="px-6 py-2.5 rounded-xl text-sm transition-all duration-300">
+        {{-- ── Navigation Tabs (selaras dengan /beranda Royal Blue + Gold) ─── --}}
+        <div class="flex flex-wrap gap-1 p-1.5 rounded-2xl mb-8 w-max max-w-full border" style="background-color: #EAF5FC; border-color: rgba(10,87,166,0.15);">
+            <button @click="activeTab = 'overview'"
+                :style="activeTab === 'overview' ? 'background-color: #0A57A6; color: #ffffff;' : 'color: #04244A;'"
+                class="px-5 py-2.5 rounded-xl text-sm font-semibold transition-all duration-200">
                 Ringkasan (Overview)
             </button>
-            <button @click="activeTab = 'profil'" :class="{'bg-white shadow-md text-indigo-700 scale-100 font-semibold': activeTab === 'profil', 'text-slate-500 hover:text-slate-700 scale-95 font-medium': activeTab !== 'profil'}" class="px-6 py-2.5 rounded-xl text-sm transition-all duration-300">
+            <button @click="activeTab = 'profil'"
+                :style="activeTab === 'profil' ? 'background-color: #0A57A6; color: #ffffff;' : 'color: #04244A;'"
+                class="px-5 py-2.5 rounded-xl text-sm font-semibold transition-all duration-200">
                 Profil Pendaftar
             </button>
-            <button @click="activeTab = 'wilayah'; setTimeout(() => renderMap(), 100)" :class="{'bg-white shadow-md text-indigo-700 scale-100 font-semibold': activeTab === 'wilayah', 'text-slate-500 hover:text-slate-700 scale-95 font-medium': activeTab !== 'wilayah'}" class="px-6 py-2.5 rounded-xl text-sm transition-all duration-300">
+            <button @click="activeTab = 'wilayah'; setTimeout(() => renderMap(), 100)"
+                :style="activeTab === 'wilayah' ? 'background-color: #0A57A6; color: #ffffff;' : 'color: #04244A;'"
+                class="px-5 py-2.5 rounded-xl text-sm font-semibold transition-all duration-200">
                 Sebaran Wilayah
             </button>
-            <button @click="activeTab = 'ukt'" :class="{'bg-white shadow-md text-indigo-700 scale-100 font-semibold': activeTab === 'ukt', 'text-slate-500 hover:text-slate-700 scale-95 font-medium': activeTab !== 'ukt'}" class="px-6 py-2.5 rounded-xl text-sm transition-all duration-300">
+            <button @click="activeTab = 'ukt'; $wire.set('activeTab', 'ukt')"
+                :style="activeTab === 'ukt' ? 'background-color: #0A57A6; color: #ffffff;' : 'color: #04244A;'"
+                class="px-5 py-2.5 rounded-xl text-sm font-semibold transition-all duration-200">
                 Sebaran Ekonomi (UKT)
             </button>
+        </div>
+
+        {{-- ── Ringkasan Angkatan + Filter Kategori (tampil di Profil, Wilayah, & UKT) ── --}}
+        @php
+            $tahunStr = (string) $tahunLabel;
+            $angkatanSingkat = strlen($tahunStr) >= 4 ? substr($tahunStr, 0, 4) : $tahunStr;
+            $isGenapTab = strlen($tahunStr) === 5 && str_ends_with($tahunStr, '2');
+            $kategoriCards = [
+                [
+                    'key' => 'pendaftar',
+                    'icon' => '📝',
+                    'label' => 'Total Pendaftar',
+                    'sub' => $isGenapTab ? 'Khusus Semester ' . $tahunStr : 'Angkatan ' . $angkatanSingkat,
+                    'value' => $kpi['pendaftar'] ?? 0,
+                    'accent' => '#0A57A6',
+                ],
+                [
+                    'key' => 'lulus',
+                    'icon' => '✅',
+                    'label' => 'Total Lulus',
+                    'sub' => $isGenapTab ? 'Khusus Semester ' . $tahunStr : 'Angkatan ' . $angkatanSingkat,
+                    'value' => $kpi['lulus'] ?? 0,
+                    'accent' => '#059669',
+                ],
+                [
+                    'key' => 'aktif',
+                    'icon' => '🎓',
+                    'label' => 'Mahasiswa Aktif',
+                    'sub' => $isGenapTab
+                        ? 'Seluruh Angkatan ' . $angkatanSingkat . ' aktif di TA ' . $tahunStr
+                        : 'TA ' . $tahunStr . ' · Angkatan ' . $angkatanSingkat,
+                    'value' => $kpi['aktif'] ?? 0,
+                    'accent' => '#0096D6',
+                ],
+            ];
+        @endphp
+        <div x-show="activeTab !== 'overview'" x-transition.opacity style="display: none;" class="mb-5">
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-3">
+                @foreach($kategoriCards as $wc)
+                    @php $isSelected = $filterWilayahStatus === $wc['key']; @endphp
+                    <button type="button" wire:click="setWilayahStatus('{{ $wc['key'] }}')"
+                        class="text-left rounded-2xl p-4 transition-all shadow-sm border-2 flex items-center justify-between gap-3"
+                        style="{{ $isSelected
+                            ? 'background-color: #04244A; border-color: #E9B949; color: #ffffff;'
+                            : 'background-color: #ffffff; border-color: #e2e8f0; color: #04244A;' }}">
+                        <div>
+                            <div class="text-xs font-bold uppercase tracking-wider flex items-center gap-1.5"
+                                 style="{{ $isSelected ? 'color: #8ED3F4;' : 'color: #64748b;' }}">
+                                <span>{{ $wc['icon'] }}</span>
+                                <span>{{ $wc['label'] }}</span>
+                            </div>
+                            <div class="text-2xl font-extrabold tabular-nums mt-1"
+                                 style="{{ $isSelected ? 'color: #E9B949;' : 'color: ' . $wc['accent'] . ';' }}">
+                                {{ number_format($wc['value'], 0, ',', '.') }}
+                            </div>
+                            <div class="text-[11px] mt-0.5"
+                                 style="{{ $isSelected ? 'color: #cbd5e1;' : 'color: #94a3b8;' }}">
+                                {{ $wc['sub'] }}
+                            </div>
+                        </div>
+                        <span class="text-[10px] font-bold uppercase tracking-wider rounded-full whitespace-nowrap"
+                              style="{{ $isSelected
+                                  ? 'background-color: #E9B949; color: #04244A; padding: 4px 10px;'
+                                  : 'background-color: #EAF5FC; color: #0A57A6; padding: 4px 10px;' }}">
+                            {{ $isSelected ? 'Aktif Dipilih' : 'Pilih' }}
+                        </span>
+                    </button>
+                @endforeach
+            </div>
+
+            @if(!empty($chartWilayah['wilayahSourceNote']))
+                <div class="px-4 py-2.5 rounded-xl text-xs font-medium flex items-center justify-between gap-2 border"
+                     style="background-color: #EAF5FC; border-color: rgba(10,87,166,0.18); color: #04244A;">
+                    <span>ℹ️ {{ $chartWilayah['wilayahSourceNote'] }}</span>
+                </div>
+            @endif
         </div>
 
         {{-- ── TAB 1: OVERVIEW ─────────────────────────────────────────────── --}}
@@ -572,7 +728,10 @@
                 <div class="lg:col-span-2 bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
                     <div class="p-4 border-b border-gray-200 bg-gray-50">
                         <h2 class="text-sm font-semibold text-gray-800">🗺️ Peta Sebaran Asal Provinsi</h2>
-                        <p class="text-xs text-gray-500 mt-0.5">Intensitas warna menunjukkan konsentrasi asal pendaftar</p>
+                        <p class="text-xs text-gray-500 mt-0.5">
+                            Intensitas warna menunjukkan konsentrasi asal
+                            <strong>{{ $filterWilayahStatus === 'pendaftar' ? 'Pendaftar' : ($filterWilayahStatus === 'lulus' ? 'Lulus' : 'Mahasiswa Aktif') }}</strong>
+                        </p>
                     </div>
                     <div id="mapWilayah" wire:ignore style="width: 100%; height: 500px; z-index: 1;"></div>
                 </div>
@@ -636,28 +795,211 @@
                 </div>
 
                 {{-- Kanan: Sub-tabs panel (span 2 kolom) --}}
-                <div class="lg:col-span-2 bg-white rounded-xl border border-gray-200 shadow-sm flex flex-col" x-data="{uktTab: 'jalur'}">
+                @php
+                    $hasSimakUktProdi = !empty($chartUkt['simakUktPerProdi']['rows']);
+                    $hasSimakUktFak = !empty($chartUkt['simakUktPerFakultas']['rows']);
+                    $hasLocalCrosstab = !empty($chartUkt['crosstab']);
+                    $hasLocalProv = !empty($chartUkt['perProvinsi']);
+                    $hasLocalKab = !empty($chartUkt['perKabupaten']);
+                    $hasLocalProdi = !empty($chartUkt['perProdi']);
 
-                    {{-- Sub-tab selector --}}
-                    <div class="flex gap-1 flex-wrap p-3 border-b border-gray-100 bg-gray-50 rounded-t-xl">
+                    $defaultUktTab = ($fakultasId && $hasSimakUktProdi)
+                        ? 'prodi_simak'
+                        : ($hasSimakUktFak ? 'fakultas' : ($hasSimakUktProdi ? 'prodi_simak' : (!empty($chartUkt['simakUktRingkasan']) ? 'ringkasan' : 'jalur')));
+                @endphp
+                <div class="lg:col-span-2 bg-white rounded-xl border border-gray-200 shadow-sm flex flex-col" x-data="{uktTab: '{{ $defaultUktTab }}'}">
+
+                    {{-- Sub-tab selector (hanya tampilkan tab yang memiliki data + Per Prodi) --}}
+                    <div class="flex gap-1.5 flex-wrap p-3 border-b border-gray-100 bg-gray-50 rounded-t-xl">
                         @php
-                            $uktTabs = [
-                                ['id'=>'jalur',    'label'=>'Per Jalur'],
-                                ['id'=>'provinsi', 'label'=>'Per Provinsi'],
-                                ['id'=>'kab',      'label'=>'Per Kabupaten'],
-                                ['id'=>'prodi',    'label'=>'Per Prodi'],
-                            ];
+                            $uktTabs = [];
+                            if ($hasSimakUktFak) {
+                                $uktTabs[] = ['id'=>'fakultas', 'label'=>'Per Fakultas'];
+                            }
+                            if ($hasSimakUktProdi) {
+                                $uktTabs[] = ['id'=>'prodi_simak', 'label'=>'Per Prodi'];
+                            } elseif ($hasSimakUktFak) {
+                                $uktTabs[] = ['id'=>'prodi_simak', 'label'=>'Per Prodi'];
+                            }
+                            if (!empty($chartUkt['simakUktRingkasan'])) {
+                                $uktTabs[] = ['id'=>'ringkasan', 'label'=>'Ringkasan UKT'];
+                            }
+                            if ($hasLocalCrosstab) {
+                                $uktTabs[] = ['id'=>'jalur', 'label'=>'Per Jalur'];
+                            }
+                            if ($hasLocalProv) {
+                                $uktTabs[] = ['id'=>'provinsi', 'label'=>'Per Provinsi'];
+                            }
+                            if ($hasLocalKab) {
+                                $uktTabs[] = ['id'=>'kab', 'label'=>'Per Kabupaten'];
+                            }
+                            if ($hasLocalProdi && ! $hasSimakUktProdi) {
+                                $uktTabs[] = ['id'=>'prodi', 'label'=>'Per Prodi'];
+                            }
                         @endphp
                         @foreach($uktTabs as $t)
                         <button @click="uktTab='{{ $t['id'] }}'"
-                            :class="uktTab==='{{ $t['id'] }}' ? 'bg-indigo-600 text-white shadow-sm' : 'bg-white text-gray-600 hover:bg-gray-100 border border-gray-200'"
-                            class="px-3 py-1.5 rounded-lg text-xs font-medium transition">
+                            :style="uktTab==='{{ $t['id'] }}' ? 'background-color: #0A57A6; color: #ffffff;' : 'background-color: #ffffff; color: #334155;'"
+                            class="px-3 py-1.5 rounded-lg text-xs font-semibold border border-gray-200 transition whitespace-nowrap">
                             {{ $t['label'] }}
                         </button>
                         @endforeach
                     </div>
 
                     <div class="overflow-auto flex-1">
+
+                        {{-- 0a. Per Fakultas (SIMAK) --}}
+                        @if(!empty($chartUkt['simakUktPerFakultas']['rows']))
+                        <div x-show="uktTab==='fakultas'" class="p-4">
+                            <div class="flex items-center justify-between mb-3">
+                                <h3 class="text-xs font-bold uppercase tracking-wider text-slate-600">
+                                    Distribusi Kelompok UKT per Fakultas (API SIMAK V2)
+                                </h3>
+                            </div>
+                            <div class="overflow-x-auto">
+                                <table class="min-w-full text-xs border-collapse">
+                                    <thead>
+                                        <tr style="background-color: #EAF5FC; color: #04244A;">
+                                            <th class="px-3 py-2.5 text-left font-bold">Fakultas</th>
+                                            @foreach($chartUkt['simakUktPerFakultas']['kelompoks'] as $klp)
+                                                <th class="px-2.5 py-2.5 text-right font-bold whitespace-nowrap">{{ $klp === 0 ? 'UKT 0' : 'UKT ' . $klp }}</th>
+                                            @endforeach
+                                            <th class="px-3 py-2.5 text-right font-bold">Total</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody class="divide-y divide-gray-100">
+                                        @php
+                                            $grandCols = [];
+                                            $grandTotal = 0;
+                                        @endphp
+                                        @foreach($chartUkt['simakUktPerFakultas']['rows'] as $row)
+                                            @php $grandTotal += $row['total']; @endphp
+                                            <tr class="hover:bg-slate-50">
+                                                <td class="px-3 py-2 font-medium text-slate-800">{{ $row['fakultas'] }}</td>
+                                                @foreach($chartUkt['simakUktPerFakultas']['kelompoks'] as $klp)
+                                                    @php
+                                                        $val = (int) ($row['cols'][$klp] ?? 0);
+                                                        $grandCols[$klp] = ($grandCols[$klp] ?? 0) + $val;
+                                                    @endphp
+                                                    <td class="px-2.5 py-2 text-right tabular-nums {{ $val > 0 ? 'text-slate-700' : 'text-slate-300' }}">
+                                                        {{ $val > 0 ? number_format($val, 0, ',', '.') : '-' }}
+                                                    </td>
+                                                @endforeach
+                                                <td class="px-3 py-2 text-right font-bold tabular-nums" style="color: #0A57A6;">
+                                                    {{ number_format($row['total'], 0, ',', '.') }}
+                                                </td>
+                                            </tr>
+                                        @endforeach
+                                    </tbody>
+                                    <tfoot>
+                                        <tr class="font-bold border-t-2" style="background-color: #f8fafc; border-color: #cbd5e1; color: #04244A;">
+                                            <td class="px-3 py-2.5">Total Keseluruhan</td>
+                                            @foreach($chartUkt['simakUktPerFakultas']['kelompoks'] as $klp)
+                                                <td class="px-2.5 py-2.5 text-right tabular-nums">{{ number_format($grandCols[$klp] ?? 0, 0, ',', '.') }}</td>
+                                            @endforeach
+                                            <td class="px-3 py-2.5 text-right tabular-nums" style="color: #0A57A6;">{{ number_format($grandTotal, 0, ',', '.') }}</td>
+                                        </tr>
+                                    </tfoot>
+                                </table>
+                            </div>
+                        </div>
+                        @endif
+
+                        {{-- 0a2. Per Prodi (SIMAK) --}}
+                        <div x-show="uktTab==='prodi_simak'" class="p-4">
+                            @if($hasSimakUktProdi)
+                                <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+                                    <h3 class="text-xs font-bold uppercase tracking-wider text-slate-600">
+                                        Distribusi Kelompok UKT per Program Studi (API SIMAK V2)
+                                    </h3>
+                                    <span class="text-[11px] font-medium text-slate-500">
+                                        Menampilkan {{ count($chartUkt['simakUktPerProdi']['rows']) }} Program Studi · Scroll untuk melihat semua
+                                    </span>
+                                </div>
+                                <div class="overflow-x-auto border border-slate-100 rounded-xl" style="max-height: 440px; overflow-y: auto;">
+                                    <table class="min-w-full text-xs border-collapse">
+                                        <thead style="position: sticky; top: 0; z-index: 2;">
+                                            <tr style="background-color: #EAF5FC; color: #04244A;">
+                                                <th class="px-3 py-2.5 text-left font-bold">Program Studi</th>
+                                                @foreach($chartUkt['simakUktPerProdi']['kelompoks'] as $klp)
+                                                    <th class="px-2.5 py-2.5 text-right font-bold whitespace-nowrap">{{ $klp === 0 ? 'UKT 0' : 'UKT ' . $klp }}</th>
+                                                @endforeach
+                                                <th class="px-3 py-2.5 text-right font-bold">Total</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody class="divide-y divide-gray-100">
+                                            @php
+                                                $grandProdiCols = [];
+                                                $grandProdiTotal = 0;
+                                            @endphp
+                                            @foreach($chartUkt['simakUktPerProdi']['rows'] as $row)
+                                                @php $grandProdiTotal += $row['total']; @endphp
+                                                <tr class="hover:bg-slate-50">
+                                                    <td class="px-3 py-2 font-medium text-slate-800">{{ $row['prodi'] }}</td>
+                                                    @foreach($chartUkt['simakUktPerProdi']['kelompoks'] as $klp)
+                                                        @php
+                                                            $val = (int) ($row['cols'][$klp] ?? 0);
+                                                            $grandProdiCols[$klp] = ($grandProdiCols[$klp] ?? 0) + $val;
+                                                        @endphp
+                                                        <td class="px-2.5 py-2 text-right tabular-nums {{ $val > 0 ? 'text-slate-700' : 'text-slate-300' }}">
+                                                            {{ $val > 0 ? number_format($val, 0, ',', '.') : '-' }}
+                                                        </td>
+                                                    @endforeach
+                                                    <td class="px-3 py-2 text-right font-bold tabular-nums" style="color: #0A57A6;">
+                                                        {{ number_format($row['total'], 0, ',', '.') }}
+                                                    </td>
+                                                </tr>
+                                            @endforeach
+                                        </tbody>
+                                        <tfoot style="position: sticky; bottom: 0; z-index: 2;">
+                                            <tr class="font-bold border-t-2" style="background-color: #f8fafc; border-color: #cbd5e1; color: #04244A;">
+                                                <td class="px-3 py-2.5">{{ $fakultasId ? 'Total Fakultas' : 'Total Keseluruhan' }}</td>
+                                                @foreach($chartUkt['simakUktPerProdi']['kelompoks'] as $klp)
+                                                    <td class="px-2.5 py-2.5 text-right tabular-nums">{{ number_format($grandProdiCols[$klp] ?? 0, 0, ',', '.') }}</td>
+                                                @endforeach
+                                                <td class="px-3 py-2.5 text-right tabular-nums" style="color: #0A57A6;">{{ number_format($grandProdiTotal, 0, ',', '.') }}</td>
+                                            </tr>
+                                        </tfoot>
+                                    </table>
+                                </div>
+                            @else
+                                <div class="text-center py-10 px-4 text-xs text-slate-500 space-y-3">
+                                    <p class="font-semibold text-slate-700">Rincian UKT Seluruh Program Studi</p>
+                                    <p>Klik tombol di bawah untuk memuat tabel seluruh prodi (di-cache 30 menit), atau pilih salah satu Fakultas di filter atas.</p>
+                                    <button type="button" wire:click="muatUktPerProdi" wire:loading.attr="disabled"
+                                        class="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-bold text-white shadow transition"
+                                        style="background-color: #0A57A6;">
+                                        <span wire:loading.remove wire:target="muatUktPerProdi">📥 Muat Semua Program Studi</span>
+                                        <span wire:loading wire:target="muatUktPerProdi">⏳ Memuat seluruh prodi...</span>
+                                    </button>
+                                </div>
+                            @endif
+                        </div>
+
+                        {{-- 0b. Ringkasan Kelompok UKT (SIMAK) --}}
+                        @if(!empty($chartUkt['simakUktRingkasan']))
+                        <div x-show="uktTab==='ringkasan'" class="p-4">
+                            <h3 class="text-xs font-bold uppercase tracking-wider text-slate-600 mb-3">
+                                Rincian Jumlah &amp; Persentase per Kelompok UKT (API SIMAK V2)
+                            </h3>
+                            <div class="space-y-3">
+                                @foreach($chartUkt['simakUktRingkasan'] as $item)
+                                    <div class="p-3 rounded-xl border border-slate-100 bg-slate-50/60">
+                                        <div class="flex items-center justify-between text-xs mb-1.5">
+                                            <span class="font-bold text-slate-800">{{ $item['label'] }}</span>
+                                            <span class="tabular-nums font-bold" style="color: #0A57A6;">
+                                                {{ number_format($item['jumlah'], 0, ',', '.') }} mhs
+                                                <span class="text-slate-400 font-medium">({{ $item['persen'] }}%)</span>
+                                            </span>
+                                        </div>
+                                        <div class="w-full h-2 rounded-full bg-slate-200 overflow-hidden">
+                                            <div class="h-full rounded-full" style="width: {{ min(100, max(1, $item['persen'])) }}%; background-color: #0A57A6;"></div>
+                                        </div>
+                                    </div>
+                                @endforeach
+                            </div>
+                        </div>
+                        @endif
 
                         {{-- 1. Per Jalur Masuk --}}
                         <div x-show="uktTab==='jalur'">

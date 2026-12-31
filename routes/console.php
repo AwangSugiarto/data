@@ -17,6 +17,12 @@ Schedule::command('simak:sync master --trigger=scheduler')
     ->withoutOverlapping()
     ->when($simakReady);
 
+Schedule::command('simak:sync rekap --trigger=scheduler')
+    ->dailyAt('01:15')
+    ->timezone('Asia/Jakarta')
+    ->withoutOverlapping()
+    ->when($simakReady);
+
 Schedule::command('simak:sync mahasiswa --trigger=scheduler')
     ->dailyAt('01:30')
     ->timezone('Asia/Jakarta')

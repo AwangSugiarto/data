@@ -1,15 +1,24 @@
 <div class="py-12">
     <div class="max-w-6xl mx-auto sm:px-6 lg:px-8">
         
-        <!-- Header & Cetak Button -->
-        <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center mb-6 gap-4 print:hidden">
-            <div>
-                <h1 class="text-2xl font-bold text-gray-900">Cetak Laporan PMB</h1>
-                <p class="text-sm text-gray-500 mt-1">Rekapitulasi Daya Tampung, Pendaftar, Lulus, dan Registrasi per Program Studi.</p>
+        <!-- Header & Cetak Button (selaras dengan /beranda #04244A + #E9B949) -->
+        <div class="bg-uin-cyber rounded-3xl p-6 sm:p-7 mb-6 text-white shadow-lg flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 print:hidden overflow-hidden">
+            <div class="relative z-10">
+                <div class="inline-flex items-center gap-2 text-[10px] font-bold uppercase tracking-[0.22em] mb-1.5" style="color: #8ED3F4;">
+                    <span class="w-2 h-2 rounded-full" style="background-color: #E9B949;"></span>
+                    Satu Data Terpadu · UIN Raden Fatah Palembang
+                </div>
+                <h1 class="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
+                    Cetak <span style="color: #E9B949;">Laporan PMB</span>
+                </h1>
+                <p class="text-xs sm:text-sm text-slate-300 mt-1">Rekapitulasi Daya Tampung, Pendaftar, Lulus, dan Registrasi per Program Studi.</p>
             </div>
             
-            <div>
-                <button onclick="window.print()" class="inline-flex items-center px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-lg transition-colors shadow-sm">
+            <div class="relative z-10 flex items-center gap-2.5 flex-wrap">
+                <a href="{{ route('dashboard') }}" class="inline-flex items-center px-4 py-2.5 text-xs font-bold rounded-xl transition-all border border-white/25 bg-white/10 hover:bg-white/20 text-white whitespace-nowrap">
+                    ← Kembali ke Laporan PMB
+                </a>
+                <button onclick="window.print()" class="inline-flex items-center px-5 py-2.5 text-sm font-bold rounded-xl transition-all shadow-lg whitespace-nowrap" style="background-color: #E9B949; color: #04244A;">
                     <svg class="w-4 h-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
                     Cetak Laporan
                 </button>

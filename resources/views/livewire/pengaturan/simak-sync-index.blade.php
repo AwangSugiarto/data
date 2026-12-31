@@ -1,15 +1,22 @@
-<div class="py-8">
+<div class="py-8" @if($hasRunning) wire:poll.2s @endif>
     <div class="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6">
-        {{-- Header --}}
-        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-            <div>
-                <h1 class="text-2xl font-bold text-gray-900">🔗 Integrasi API SIMAK V2</h1>
-                <p class="text-sm text-gray-500 mt-1">
+        {{-- Header (selaras dengan /beranda #04244A + #E9B949) --}}
+        <div class="bg-uin-cyber rounded-3xl p-6 sm:p-7 text-white shadow-lg flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 overflow-hidden">
+            <div class="relative z-10">
+                <div class="inline-flex items-center gap-2 text-[10px] font-bold uppercase tracking-[0.22em] mb-1.5" style="color: #8ED3F4;">
+                    <span class="w-2 h-2 rounded-full" style="background-color: #E9B949;"></span>
+                    Satu Data Terpadu · UIN Raden Fatah Palembang
+                </div>
+                <h1 class="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
+                    Integrasi <span style="color: #E9B949;">API SIMAK V2</span>
+                </h1>
+                <p class="text-xs sm:text-sm text-slate-300 mt-1">
                     Sinkronisasi otomatis &amp; manual antara InformasiData dan SIMAK UIN Raden Fatah Palembang.
                 </p>
             </div>
             <button wire:click="tesKoneksi" wire:loading.attr="disabled"
-                class="inline-flex items-center justify-center px-4 py-2 rounded-lg text-sm font-medium bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50 transition">
+                class="relative z-10 inline-flex items-center justify-center px-5 py-2.5 rounded-xl text-sm font-bold disabled:opacity-50 transition shadow-lg"
+                style="background-color: #E9B949; color: #04244A;">
                 <span wire:loading.remove wire:target="tesKoneksi">🔌 Tes Koneksi SIMAK</span>
                 <span wire:loading wire:target="tesKoneksi">Menguji koneksi...</span>
             </button>
@@ -65,17 +72,85 @@
                 <div class="mt-1 text-xs text-gray-400">Menunggu kirim: {{ number_format($pendingPushMaba) }}</div>
             </div>
 
-            <div class="bg-white rounded-xl shadow-sm border border-gray-200 p-4">
+            <div class="bg-white rounded-xl shadow-sm border border-gray-200 p-4 overflow-hidden">
                 <div class="text-xs font-medium text-gray-500 uppercase">Jadwal Otomatis (WIB)</div>
-                <div class="mt-2 text-xs text-gray-700 space-y-0.5">
+                <div class="mt-2 text-xs text-gray-700 space-y-1">
                     <div>01:00 Master · 01:30 Mahasiswa</div>
                     <div>02:00 Bayar · 02:30 Kirim Maba</div>
-                    <div class="text-indigo-600 font-medium pt-0.5">
-                        Target Tahun: {{ $syncTahunConfig ?: 'Semua (default)' }}
+                    <div class="pt-1">
+                        <div class="text-[11px] font-semibold text-indigo-700 mb-1">Target Tahun:</div>
+                        @php
+                            $targetYears = array_values(array_filter(array_map('trim', explode(',', $syncTahunConfig))));
+                        @endphp
+                        @if (!empty($targetYears))
+                            <div class="flex flex-wrap gap-1">
+                                @foreach ($targetYears as $yr)
+                                    <span class="inline-block px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 font-mono text-[10px] font-semibold border border-indigo-100">{{ $yr }}</span>
+                                @endforeach
+                            </div>
+                        @else
+                            <span class="text-indigo-600 font-medium">Semua (default)</span>
+                        @endif
                     </div>
                 </div>
             </div>
         </div>
+
+        {{-- Live Progress Banner saat proses tarik/sinkron sedang berjalan --}}
+        @if ($hasRunning)
+            <div class="space-y-3">
+                @foreach ($runningLogs as $run)
+                    <div class="bg-indigo-50 border border-indigo-200 rounded-xl p-5 shadow-sm space-y-3">
+                        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                            <div class="flex items-center gap-2.5">
+                                <svg class="animate-spin h-5 w-5 text-indigo-600 flex-shrink-0" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                                    <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                                    <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path>
+                                </svg>
+                                <div>
+                                    <div class="text-sm font-bold text-indigo-950">
+                                        Sedang Memproses: {{ $run['jenis_label'] }}
+                                        @if ($run['filter_tahun']) · Tahun {{ $run['filter_tahun'] }} @endif
+                                        @if ($run['filter_prodi']) · Prodi {{ $run['filter_prodi'] }} @endif
+                                    </div>
+                                    <div class="text-xs text-indigo-700">{{ $run['message'] }}</div>
+                                </div>
+                            </div>
+
+                            <div class="flex items-center gap-3">
+                                <span class="text-lg font-extrabold text-indigo-700 tabular-nums">
+                                    {{ $run['percent'] }}%
+                                </span>
+                                <button wire:click="tandaiStuckGagal({{ $run['id'] }})"
+                                    wire:confirm="Tandai proses #{{ $run['id'] }} ini sebagai dihentikan/gagal?"
+                                    class="text-xs px-2.5 py-1 rounded-lg border border-red-200 bg-white text-red-600 hover:bg-red-50 transition">
+                                    Hentikan
+                                </button>
+                            </div>
+                        </div>
+
+                        {{-- Progress Bar --}}
+                        <div class="w-full rounded-full overflow-hidden" style="height: 12px; background-color: #EAF5FC;">
+                            <div class="rounded-full transition-all duration-500"
+                                 style="height: 12px; width: {{ max(4, $run['percent']) }}%; background: linear-gradient(90deg, #0A57A6, #0096D6, #E9B949);"></div>
+                        </div>
+
+                        <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-indigo-800">
+                            <div class="font-mono">
+                                Diproses: <strong>{{ number_format($run['current']) }}</strong>
+                                @if ($run['total'] > 0) / {{ number_format($run['total']) }} @endif
+                                · <span class="text-green-700">+{{ number_format($run['created']) }} baru</span>
+                                · <span class="text-blue-700">~{{ number_format($run['updated']) }} update</span>
+                                · <span class="text-red-700">!{{ number_format($run['failed']) }} gagal</span>
+                            </div>
+                            <div class="text-indigo-500">
+                                Mulai {{ $run['started_at'] ?? '-' }} WIB · Auto-refresh tiap 2 detik
+                            </div>
+                        </div>
+                    </div>
+                @endforeach
+            </div>
+        @endif
 
         {{-- Panel Sinkronisasi Manual --}}
         <div class="bg-white rounded-xl shadow-sm border border-gray-200 p-5 space-y-4">
@@ -112,27 +187,42 @@
                 </div>
             </div>
 
-            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
-                <button wire:click="jalankanSync('master')" wire:loading.attr="disabled"
-                    class="px-3 py-2.5 rounded-lg border border-gray-200 bg-gray-50 hover:bg-indigo-50 hover:border-indigo-300 text-left transition disabled:opacity-50">
+            @if ($hasRunning)
+                <div class="p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs flex items-center gap-2">
+                    <span>⚠️</span>
+                    <span>
+                        <strong>Sinkronisasi sedang berlangsung.</strong> Tombol tarik data / sinkronisasi sementara dinonaktifkan agar tidak berjalan bersamaan. Tunggu hingga selesai atau klik <strong>Hentikan</strong> pada panel progres di atas.
+                    </span>
+                </div>
+            @endif
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 pt-1">
+                <button wire:click="jalankanSync('rekap')" wire:loading.attr="disabled" @disabled($hasRunning)
+                    class="px-3 py-2.5 rounded-lg border-2 border-indigo-300 bg-indigo-50/70 hover:bg-indigo-100 text-left transition disabled:opacity-50 disabled:cursor-not-allowed">
+                    <div class="text-sm font-bold text-indigo-900">⚡ Rekap Cepat</div>
+                    <div class="text-xs text-indigo-700 mt-0.5">Mhs/Prodi, Dosen, Kelas, Ruang</div>
+                </button>
+
+                <button wire:click="jalankanSync('master')" wire:loading.attr="disabled" @disabled($hasRunning)
+                    class="px-3 py-2.5 rounded-lg border border-gray-200 bg-gray-50 hover:bg-indigo-50 hover:border-indigo-300 text-left transition disabled:opacity-50 disabled:cursor-not-allowed">
                     <div class="text-sm font-semibold text-gray-900">🏛️ Master Data</div>
                     <div class="text-xs text-gray-500 mt-0.5">Fakultas, Prodi &amp; Status</div>
                 </button>
 
-                <button wire:click="jalankanSync('mahasiswa')" wire:loading.attr="disabled"
-                    class="px-3 py-2.5 rounded-lg border border-gray-200 bg-gray-50 hover:bg-indigo-50 hover:border-indigo-300 text-left transition disabled:opacity-50">
+                <button wire:click="jalankanSync('mahasiswa')" wire:loading.attr="disabled" @disabled($hasRunning)
+                    class="px-3 py-2.5 rounded-lg border border-gray-200 bg-gray-50 hover:bg-indigo-50 hover:border-indigo-300 text-left transition disabled:opacity-50 disabled:cursor-not-allowed">
                     <div class="text-sm font-semibold text-gray-900">🎓 Tarik Mahasiswa</div>
                     <div class="text-xs text-gray-500 mt-0.5">GET /mahasiswa → Akademik</div>
                 </button>
 
-                <button wire:click="jalankanSync('pembayaran')" wire:loading.attr="disabled"
-                    class="px-3 py-2.5 rounded-lg border border-gray-200 bg-gray-50 hover:bg-indigo-50 hover:border-indigo-300 text-left transition disabled:opacity-50">
+                <button wire:click="jalankanSync('pembayaran')" wire:loading.attr="disabled" @disabled($hasRunning)
+                    class="px-3 py-2.5 rounded-lg border border-gray-200 bg-gray-50 hover:bg-indigo-50 hover:border-indigo-300 text-left transition disabled:opacity-50 disabled:cursor-not-allowed">
                     <div class="text-sm font-semibold text-gray-900">💳 Cek Pembayaran PMB</div>
                     <div class="text-xs text-gray-500 mt-0.5">GET /payment-status → Registrasi</div>
                 </button>
 
-                <button wire:click="jalankanSync('kirim_maba')" wire:loading.attr="disabled"
-                    class="px-3 py-2.5 rounded-lg border border-gray-200 bg-gray-50 hover:bg-indigo-50 hover:border-indigo-300 text-left transition disabled:opacity-50">
+                <button wire:click="jalankanSync('kirim_maba')" wire:loading.attr="disabled" @disabled($hasRunning)
+                    class="px-3 py-2.5 rounded-lg border border-gray-200 bg-gray-50 hover:bg-indigo-50 hover:border-indigo-300 text-left transition disabled:opacity-50 disabled:cursor-not-allowed">
                     <div class="text-sm font-semibold text-gray-900">📤 Kirim Maba ke SIMAK</div>
                     <div class="text-xs text-gray-500 mt-0.5">POST /mahasiswa-baru</div>
                 </button>
@@ -146,6 +236,7 @@
                 <div class="flex flex-wrap gap-2">
                     <select wire:model.live="logFilterJenis" class="rounded-lg border-gray-300 text-xs focus:border-indigo-500 focus:ring-indigo-500">
                         <option value="">Semua Jenis</option>
+                        <option value="rekap">Rekap Cepat</option>
                         <option value="master">Master Data</option>
                         <option value="mahasiswa">Data Mahasiswa</option>
                         <option value="pembayaran">Cek Pembayaran PMB</option>

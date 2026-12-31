@@ -79,6 +79,31 @@ class DimProgramStudi extends Model
         return $this->hasMany(DimTarifSpp::class, 'program_studi_id');
     }
 
+    /**
+     * Filter program studi yang berlaku pada kode Tahun Akademik tertentu (SCD Type-2: berlaku_dari & berlaku_sampai).
+     */
+    public function scopeAktifPadaPeriode($query, ?string $tahunKode)
+    {
+        $refDate = DimFakultas::periodeToDate($tahunKode);
+        if ($refDate === null) {
+            return $query->where('status_terkini', true);
+        }
+
+        return $query->where(function ($q) use ($refDate) {
+            $q->where(function ($dated) use ($refDate) {
+                $dated->where(function ($d) {
+                    $d->whereNotNull('berlaku_dari')->orWhereNotNull('berlaku_sampai');
+                })
+                    ->where(fn ($d) => $d->whereNull('berlaku_dari')->orWhere('berlaku_dari', '<=', $refDate))
+                    ->where(fn ($d) => $d->whereNull('berlaku_sampai')->orWhere('berlaku_sampai', '>=', $refDate));
+            })->orWhere(function ($undated) {
+                $undated->whereNull('berlaku_dari')
+                    ->whereNull('berlaku_sampai')
+                    ->where('status_terkini', true);
+            });
+        });
+    }
+
     public function getActivitylogOptions(): LogOptions
     {
         return LogOptions::defaults()->logFillable();
